@@ -1,0 +1,54 @@
+# ── Python ──────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+*.egg
+dist/
+build/
+eggs/
+*.whl
+
+# ── Virtual Environment ────────────────────────────────────────────────
+.venv/
+venv/
+ENV/
+
+# ── IDE / Editor ───────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+*.bak
+
+# ── OS ─────────────────────────────────────────────────────────────────
+Thumbs.db
+Desktop.ini
+.DS_Store
+._*
+
+# ── Project Runtime ────────────────────────────────────────────────────
+pixel_studio.log
+pixel_studio_config.json
+output/
+*.tmp
+
+# ── OpenSpec (keep structure, ignore generated artifacts) ──────────────
+# Keep the openspec directory but ignore any temp/build artifacts
+openspec/**/__pycache__/
+
+# ── PyInstaller ────────────────────────────────────────────────────────
+*.manifest
+*.spec
+
+# ── pytest / coverage ──────────────────────────────────────────────────
+.pytest_cache/
+.coverage
+htmlcov/
+coverage.xml
+
+# ── mypy / ruff ────────────────────────────────────────────────────────
+.mypy_cache/
+.ruff_cache/

@@ -1,0 +1,214 @@
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any
+
+import httpx
+from PIL import Image
+
+from pixel_studio.api.base import BackEnd, ControlNetInfo, ImageResult, ModelInfo
+from pixel_studio.api.exceptions import BackendError, ConnectionError as BackendConnectionError, TimeoutError as BackendTimeoutError
+
+logger = logging.getLogger(__name__)
+
+
+class WebUIClient(BackEnd):
+    name = "sd-webui"
+
+    def __init__(self) -> None:
+        self._url: str = ""
+        self._client: httpx.AsyncClient | None = None
+
+    async def connect(self, url: str) -> None:
+        self._url = url.rstrip("/")
+        self._client = httpx.AsyncClient(base_url=self._url, timeout=120.0)
+
+    async def is_connected(self) -> bool:
+        if not self._client:
+            return False
+        try:
+            r = await self._client.get("/sdapi/v1/options", timeout=5.0)
+            return r.status_code == 200
+        except httpx.ConnectError:
+            return False
+        except httpx.TimeoutException:
+            return False
+
+    async def list_checkpoints(self) -> list[ModelInfo]:
+        try:
+            r = await self._client.get("/sdapi/v1/sd-models")
+            r.raise_for_status()
+        except httpx.ConnectError as e:
+            raise BackendConnectionError(f"Cannot connect to backend at {self._url}: {e}") from e
+        except httpx.TimeoutException as e:
+            raise BackendTimeoutError(f"Request timed out: {e}") from e
+        except httpx.HTTPStatusError as e:
+            raise BackendError(f"Backend error: {e.response.status_code} {e.response.text}", status_code=e.response.status_code) from e
+        return [
+            ModelInfo(name=m["title"], filename=m["filename"])
+            for m in r.json()
+        ]
+
+    async def list_vaes(self) -> list[ModelInfo]:
+        try:
+            r = await self._client.get("/sdapi/v1/sd-vae")
+            r.raise_for_status()
+        except httpx.ConnectError as e:
+            raise BackendConnectionError(f"Cannot connect to backend at {self._url}: {e}") from e
+        except httpx.TimeoutException as e:
+            raise BackendTimeoutError(f"Request timed out: {e}") from e
+        except httpx.HTTPStatusError as e:
+            raise BackendError(f"Backend error: {e.response.status_code} {e.response.text}", status_code=e.response.status_code) from e
+        data = r.json()
+        items = data if isinstance(data, list) else data.get("result", [])
+        return [
+            ModelInfo(name=v.get("model_name", v.get("name", "")), filename=v.get("filename", ""))
+            for v in items
+        ]
+
+    async def list_loras(self) -> list[ModelInfo]:
+        try:
+            r = await self._client.get("/sdapi/v1/loras")
+            r.raise_for_status()
+        except httpx.ConnectError as e:
+            raise BackendConnectionError(f"Cannot connect to backend at {self._url}: {e}") from e
+        except httpx.TimeoutException as e:
+            raise BackendTimeoutError(f"Request timed out: {e}") from e
+        except httpx.HTTPStatusError as e:
+            raise BackendError(f"Backend error: {e.response.status_code} {e.response.text}", status_code=e.response.status_code) from e
+        return [
+            ModelInfo(name=l.get("name", ""), filename=l.get("filename", ""))
+            for l in r.json()
+        ]
+
+    async def list_controlnet_models(self) -> list[ControlNetInfo]:
+        try:
+            r = await self._client.get("/controlnet/model_list")
+            r.raise_for_status()
+            data = r.json()
+            return [ControlNetInfo(name=m) for m in data.get("model_list", [])]
+        except Exception:
+            return []
+
+    async def list_controlnet_modules(self) -> list[str]:
+        try:
+            r = await self._client.get("/controlnet/module_list")
+            r.raise_for_status()
+            data = r.json()
+            return data.get("module_list", [])
+        except Exception:
+            return []
+
+    async def switch_checkpoint(self, name: str) -> None:
+        await self._client.post("/sdapi/v1/options", json={"sd_model_checkpoint": name})
+
+    async def txt2img(
+        self,
+        prompt: str,
+        negative_prompt: str = "",
+        checkpoint: str | None = None,
+        width: int = 1024,
+        height: int = 1024,
+        steps: int = 30,
+        cfg_scale: float = 7.0,
+        seed: int = -1,
+        batch_size: int = 1,
+        loras: list[tuple[str, float]] | None = None,
+        controlnet: dict[str, Any] | None = None,
+    ) -> ImageResult:
+        if checkpoint:
+            await self.switch_checkpoint(checkpoint)
+
+        full_prompt = prompt
+        if loras:
+            lora_tags = " ".join(f"<lora:{name}:{weight}>" for name, weight in loras)
+            full_prompt = f"{prompt} {lora_tags}"
+
+        payload: dict[str, Any] = {
+            "prompt": full_prompt,
+            "negative_prompt": negative_prompt,
+            "width": width,
+            "height": height,
+            "steps": steps,
+            "cfg_scale": cfg_scale,
+            "seed": seed,
+            "batch_size": batch_size,
+        }
+
+        if controlnet:
+            payload["alwayson_scripts"] = {
+                "controlnet": {
+                    "args": [controlnet]
+                }
+            }
+
+        try:
+            r = await self._client.post("/sdapi/v1/txt2img", json=payload)
+            r.raise_for_status()
+        except httpx.ConnectError as e:
+            raise BackendConnectionError(f"Cannot connect to backend at {self._url}: {e}") from e
+        except httpx.TimeoutException as e:
+            raise BackendTimeoutError(f"txt2img request timed out: {e}") from e
+        except httpx.HTTPStatusError as e:
+            raise BackendError(f"Backend error during txt2img: {e.response.status_code} {e.response.text}", status_code=e.response.status_code) from e
+
+        data = r.json()
+
+        images = [
+            self.base64_to_image(img_b64)
+            for img_b64 in data.get("images", [])
+        ]
+        info = {}
+        if "info" in data:
+            info = json.loads(data["info"]) if isinstance(data["info"], str) else data["info"]
+
+        return ImageResult(images=images, info=info)
+
+    async def img2img(
+        self,
+        prompt: str,
+        image: Image.Image,
+        negative_prompt: str = "",
+        strength: float = 0.75,
+        width: int = 1024,
+        height: int = 1024,
+        steps: int = 30,
+        cfg_scale: float = 7.0,
+        seed: int = -1,
+        loras: list[tuple[str, float]] | None = None,
+    ) -> ImageResult:
+        full_prompt = prompt
+        if loras:
+            lora_tags = " ".join(f"<lora:{name}:{weight}>" for name, weight in loras)
+            full_prompt = f"{prompt} {lora_tags}"
+
+        payload = {
+            "prompt": full_prompt,
+            "negative_prompt": negative_prompt,
+            "init_images": [self.image_to_base64(image)],
+            "denoising_strength": strength,
+            "width": width,
+            "height": height,
+            "steps": steps,
+            "cfg_scale": cfg_scale,
+            "seed": seed,
+        }
+
+        try:
+            r = await self._client.post("/sdapi/v1/img2img", json=payload)
+            r.raise_for_status()
+        except httpx.ConnectError as e:
+            raise BackendConnectionError(f"Cannot connect to backend at {self._url}: {e}") from e
+        except httpx.TimeoutException as e:
+            raise BackendTimeoutError(f"img2img request timed out: {e}") from e
+        except httpx.HTTPStatusError as e:
+            raise BackendError(f"Backend error during img2img: {e.response.status_code} {e.response.text}", status_code=e.response.status_code) from e
+
+        data = r.json()
+
+        images = [
+            self.base64_to_image(img_b64)
+            for img_b64 in data.get("images", [])
+        ]
+        return ImageResult(images=images)
