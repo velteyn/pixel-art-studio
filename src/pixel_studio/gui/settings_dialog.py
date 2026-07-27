@@ -1,6 +1,10 @@
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt, pyqtSignal
+import asyncio
+import logging
+import threading
+
+from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -14,6 +18,63 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
+from pixel_studio.gui.error_handler import show_error, show_warning
+
+log = logging.getLogger(__name__)
+
+
+DEFAULT_URLS = {
+    "sd-webui": "http://127.0.0.1:7860",
+    "comfyui": "http://127.0.0.1:8188",
+}
+
+
+class TestConnectionWorker(QThread):
+    finished = pyqtSignal(bool, str)
+
+    def __init__(self, backend_type: str, url: str):
+        super().__init__()
+        self._backend_type = backend_type
+        self._url = url
+        log.debug("[TestConnectionWorker.__init__] created  QThread id=%s  type=%s  url=%s",
+                  id(self), backend_type, url)
+
+    def run(self):
+        log.debug("[TestConnectionWorker.run] START  thread=%s  QThread id=%s",
+                  threading.current_thread().name, id(self))
+        from pixel_studio.api import WebUIClient, ComfyUIClient
+
+        try:
+            if self._backend_type == "sd-webui":
+                client = WebUIClient()
+            else:
+                client = ComfyUIClient()
+            log.debug("[TestConnectionWorker.run] client=%s created", type(client).__name__)
+
+            loop = asyncio.new_event_loop()
+            log.debug("[TestConnectionWorker.run] event loop id=%s", id(loop))
+            try:
+                log.debug("[TestConnectionWorker.run] calling client.connect(%s)", self._url)
+                loop.run_until_complete(client.connect(self._url))
+                log.debug("[TestConnectionWorker.run] client.connect DONE")
+                log.debug("[TestConnectionWorker.run] calling client.is_connected()")
+                ok = loop.run_until_complete(client.is_connected())
+                log.debug("[TestConnectionWorker.run] is_connected=%s", ok)
+            finally:
+                log.debug("[TestConnectionWorker.run] closing event loop")
+                loop.close()
+
+            if ok:
+                self.finished.emit(True, "Connected!")
+            else:
+                self.finished.emit(False, "Failed to connect — is the backend running?")
+            log.debug("[TestConnectionWorker.run] finished signal emitted")
+        except Exception as e:
+            log.debug("[TestConnectionWorker.run] EXCEPTION: %s", e, exc_info=True)
+            self.finished.emit(False, f"Error: {e}")
+        finally:
+            log.debug("[TestConnectionWorker.run] END  QThread id=%s", id(self))
+
 
 class SettingsDialog(QDialog):
     connection_changed = pyqtSignal(str, str)
@@ -22,6 +83,7 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Settings")
         self.setMinimumWidth(400)
+        self._worker: TestConnectionWorker | None = None
 
         layout = QVBoxLayout(self)
 
@@ -30,13 +92,18 @@ class SettingsDialog(QDialog):
         self._backend_combo = QComboBox()
         self._backend_combo.addItems(["sd-webui", "comfyui"])
         self._backend_combo.setCurrentText(current_backend)
+        self._backend_combo.currentTextChanged.connect(self._on_backend_changed)
         backend_layout.addRow("Type:", self._backend_combo)
         backend_group.setLayout(backend_layout)
         layout.addWidget(backend_group)
 
         connection_group = QGroupBox("Connection")
         connection_layout = QFormLayout()
-        self._url_input = QLineEdit(current_url)
+        self._url_input = QLineEdit()
+        if current_url:
+            self._url_input.setText(current_url)
+        else:
+            self._url_input.setText(DEFAULT_URLS.get(current_backend, DEFAULT_URLS["sd-webui"]))
         self._url_input.setPlaceholderText("http://127.0.0.1:7860")
         connection_layout.addRow("URL:", self._url_input)
         connection_group.setLayout(connection_layout)
@@ -44,7 +111,7 @@ class SettingsDialog(QDialog):
 
         btn_layout = QHBoxLayout()
         self._test_btn = QPushButton("Test Connection")
-        self._test_btn.clicked.connect(self._test_connection)
+        self._test_btn.clicked.connect(self._on_test_connection)
         btn_layout.addWidget(self._test_btn)
 
         self._status_label = QLabel("")
@@ -63,47 +130,47 @@ class SettingsDialog(QDialog):
 
         self._connected = False
 
-    async def _test_connection(self) -> None:
-        from pixel_studio.api import WebUIClient, ComfyUIClient
-
+    def _on_test_connection(self) -> None:
         url = self._url_input.text().strip()
         backend_type = self._backend_combo.currentText()
+        log.debug("[SettingsDialog._on_test_connection] type=%s url=%s", backend_type, url)
 
         if not url:
-            self._status_label.setText("Enter a URL first")
+            show_warning(self, "Settings", "Enter a URL first")
             return
 
-        self._status_label.setText("Connecting...")
         self._test_btn.setEnabled(False)
+        self._status_label.setText("Connecting...")
 
-        try:
-            if backend_type == "sd-webui":
-                client = WebUIClient()
-            else:
-                client = ComfyUIClient()
+        self._worker = TestConnectionWorker(backend_type, url)
+        self._worker.finished.connect(self._on_test_finished)
+        log.debug("[SettingsDialog._on_test_connection] starting worker")
+        self._worker.start()
+        log.debug("[SettingsDialog._on_test_connection] worker started")
 
-            await client.connect(url)
-            ok = await client.is_connected()
-            if ok:
-                self._status_label.setText("Connected!")
-                self._connected = True
-            else:
-                self._status_label.setText("Failed to connect")
-                self._connected = False
-        except Exception as e:
-            self._status_label.setText(f"Error: {e}")
-            self._connected = False
-        finally:
-            self._test_btn.setEnabled(True)
+    def _on_test_finished(self, ok: bool, message: str) -> None:
+        log.debug("[SettingsDialog._on_test_finished] ok=%s message=%s  worker=%s",
+                  ok, message, id(self._worker) if self._worker else "None")
+        self._status_label.setText(message)
+        self._connected = ok
+        self._test_btn.setEnabled(True)
+        self._worker = None
+        log.debug("[SettingsDialog._on_test_finished] DONE")
 
     def _on_ok(self) -> None:
         url = self._url_input.text().strip()
         backend = self._backend_combo.currentText()
         if not url:
-            QMessageBox.warning(self, "Settings", "Please enter a URL")
+            show_warning(self, "Settings", "Please enter a URL")
             return
         self.connection_changed.emit(backend, url)
         self.accept()
 
     def get_settings(self) -> tuple[str, str]:
         return self._backend_combo.currentText(), self._url_input.text().strip()
+
+    def _on_backend_changed(self, backend: str) -> None:
+        current = self._url_input.text().strip()
+        defaults = DEFAULT_URLS.values()
+        if not current or current in defaults:
+            self._url_input.setText(DEFAULT_URLS.get(backend, ""))

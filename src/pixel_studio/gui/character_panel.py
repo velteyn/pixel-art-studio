@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-import asyncio
+import logging
+import threading
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
@@ -22,29 +23,71 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from pixel_studio.api.base import BackEnd
 from pixel_studio.gui.error_handler import show_error, show_warning
 from pixel_studio.gui.preview_widget import PreviewWidget
 
+log = logging.getLogger(__name__)
+
 
 class GenerateWorker(QThread):
+    """Run an async function in a dedicated thread with its own event loop.
+
+    Each worker creates a fresh backend client and connects it inside its
+    own event loop, so there is no cross-thread httpx state sharing.
+    """
     finished = pyqtSignal(object)
     error = pyqtSignal(str)
 
-    def __init__(self, coro):
+    def __init__(
+        self,
+        backend_type: str,
+        backend_url: str,
+        coro_fn,
+        *args,
+        **kwargs,
+    ) -> None:
         super().__init__()
-        self._coro = coro
+        self._backend_type = backend_type
+        self._backend_url = backend_url
+        self._coro_fn = coro_fn
+        self._args = args
+        self._kwargs = kwargs
+        log.debug("[GenerateWorker.__init__] created  QThread id=%s  fn=%s",
+                  id(self), coro_fn.__name__ if hasattr(coro_fn, '__name__') else str(coro_fn))
 
-    def run(self):
+    def run(self) -> None:
         import asyncio
+        from pixel_studio.api.webui_client import WebUIClient
+        from pixel_studio.api.comfyui_client import ComfyUIClient
+
+        log.debug("[GenerateWorker.run] START  thread=%s  QThread id=%s  fn=%s",
+                  threading.current_thread().name, id(self),
+                  self._coro_fn.__name__ if hasattr(self._coro_fn, '__name__') else str(self._coro_fn))
         loop = asyncio.new_event_loop()
+        log.debug("[GenerateWorker.run] event loop created  id=%s", id(loop))
         try:
-            result = loop.run_until_complete(self._coro)
+            backend = WebUIClient() if self._backend_type == "sd-webui" else ComfyUIClient()
+            log.debug("[GenerateWorker.run] backend=%s created", type(backend).__name__)
+
+            log.debug("[GenerateWorker.run] calling backend.connect(%s)", self._backend_url)
+            loop.run_until_complete(backend.connect(self._backend_url))
+            log.debug("[GenerateWorker.run] backend.connect DONE")
+
+            log.debug("[GenerateWorker.run] calling coro_fn(backend, ...)")
+            result = loop.run_until_complete(
+                self._coro_fn(backend, *self._args, **self._kwargs)
+            )
+            log.debug("[GenerateWorker.run] coro_fn DONE  result type=%s", type(result).__name__)
             self.finished.emit(result)
+            log.debug("[GenerateWorker.run] finished signal emitted")
         except Exception as e:
+            log.debug("[GenerateWorker.run] EXCEPTION: %s", e, exc_info=True)
             self.error.emit(str(e))
+            log.debug("[GenerateWorker.run] error signal emitted")
         finally:
+            log.debug("[GenerateWorker.run] closing event loop  id=%s", id(loop))
             loop.close()
+            log.debug("[GenerateWorker.run] END  QThread id=%s", id(self))
 
 
 class CharacterPanel(QWidget):
@@ -52,9 +95,11 @@ class CharacterPanel(QWidget):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self._backend: BackEnd | None = None
+        self._backend_type: str = "sd-webui"
+        self._backend_url: str = ""
         self._output_dir = Path("output/characters")
         self._anchor_image = None
+        self._workers: list[GenerateWorker] = []
 
         layout = QVBoxLayout(self)
 
@@ -150,32 +195,49 @@ class CharacterPanel(QWidget):
         self._status_label = QLabel("")
         layout.addWidget(self._status_label)
 
-    def set_backend(self, backend: BackEnd) -> None:
-        self._backend = backend
+    def set_backend(self, backend_type: str, backend_url: str) -> None:
+        self._backend_type = backend_type
+        self._backend_url = backend_url
+
+    def _track_worker(self, worker: GenerateWorker) -> None:
+        log.debug("[CharacterPanel._track_worker] tracking QThread id=%s  (total=%d)",
+                  id(worker), len(self._workers) + 1)
+        self._workers.append(worker)
+        worker.finished.connect(lambda _: self._cleanup_worker(worker))
+        worker.error.connect(lambda _: self._cleanup_worker(worker))
+
+    def _cleanup_worker(self, worker: GenerateWorker) -> None:
+        log.debug("[CharacterPanel._cleanup_worker] cleaning QThread id=%s  (total before=%d)",
+                  id(worker), len(self._workers))
+        try:
+            self._workers.remove(worker)
+        except ValueError:
+            pass
+        log.debug("[CharacterPanel._cleanup_worker] done  (total after=%d)", len(self._workers))
 
     def _on_refresh_models(self) -> None:
-        if not self._backend:
+        log.debug("[CharacterPanel._on_refresh_models] CALLED  backend_type=%s  backend_url=%s",
+                  self._backend_type, self._backend_url)
+        if not self._backend_url:
             show_warning(self, "Settings", "Connect to a backend first")
             return
 
         self._refresh_btn.setEnabled(False)
         self._status_label.setText("Loading models...")
 
-        from pixel_studio.api.base import BackEnd as BackEndType
-        coro = self._refresh_models()
-
-        worker = GenerateWorker(coro)
+        log.debug("[CharacterPanel._on_refresh_models] creating GenerateWorker for _refresh_models")
+        worker = GenerateWorker(self._backend_type, self._backend_url, _refresh_models)
         worker.finished.connect(self._on_models_refreshed)
         worker.error.connect(self._on_refresh_error)
+        self._track_worker(worker)
+        log.debug("[CharacterPanel._on_refresh_models] starting worker")
         worker.start()
-
-    async def _refresh_models(self) -> None:
-        checkpoints = await self._backend.list_checkpoints()
-        loras = await self._backend.list_loras()
-        return checkpoints, loras
+        log.debug("[CharacterPanel._on_refresh_models] worker started, returning")
 
     def _on_models_refreshed(self, result) -> None:
+        log.debug("[CharacterPanel._on_models_refreshed] CALLED  result type=%s", type(result).__name__)
         checkpoints, loras = result
+        log.debug("[CharacterPanel._on_models_refreshed] checkpoints=%d  loras=%d", len(checkpoints), len(loras))
         self._checkpoint_combo.clear()
         for cp in checkpoints:
             self._checkpoint_combo.addItem(cp.name, cp.filename)
@@ -186,14 +248,16 @@ class CharacterPanel(QWidget):
 
         self._refresh_btn.setEnabled(True)
         self._status_label.setText(f"Loaded {len(checkpoints)} checkpoints, {len(loras)} LoRAs")
+        log.debug("[CharacterPanel._on_models_refreshed] DONE")
 
     def _on_refresh_error(self, msg: str) -> None:
+        log.debug("[CharacterPanel._on_refresh_error] msg=%s", msg)
         self._refresh_btn.setEnabled(True)
         self._status_label.setText(f"Error: {msg}")
         show_error(self, "Model Loading Failed", msg)
 
     def _on_generate(self) -> None:
-        if not self._backend:
+        if not self._backend_url:
             show_warning(self, "Settings", "Connect to a backend first")
             return
 
@@ -211,14 +275,14 @@ class CharacterPanel(QWidget):
         selected_loras = [(item.text(), 0.8) for item in self._loras_list.selectedItems()]
         seed = self._seed_spin.value()
 
-        coro = generate_anchor(
-            self._backend, desc, self._output_dir,
+        worker = GenerateWorker(
+            self._backend_type, self._backend_url,
+            generate_anchor, desc, self._output_dir,
             checkpoint=checkpoint, loras=selected_loras, seed=seed,
         )
-
-        worker = GenerateWorker(coro)
         worker.finished.connect(self._on_anchor_generated)
         worker.error.connect(self._on_error)
+        self._track_worker(worker)
         worker.start()
 
     def _on_anchor_generated(self, image) -> None:
@@ -257,7 +321,7 @@ class CharacterPanel(QWidget):
         self._snapped_preview.set_image(qimg)
 
     def _on_generate_directions(self) -> None:
-        if not self._backend:
+        if not self._backend_url:
             show_warning(self, "Settings", "Connect to a backend first")
             return
 
@@ -275,14 +339,14 @@ class CharacterPanel(QWidget):
         selected_loras = [(item.text(), 0.8) for item in self._loras_list.selectedItems()]
         seed = self._seed_spin.value()
 
-        coro = generate_directions(
-            self._backend, self._snapped_image, self._output_dir / "directions",
+        worker = GenerateWorker(
+            self._backend_type, self._backend_url,
+            generate_directions, self._snapped_image, self._output_dir / "directions",
             checkpoint=checkpoint, loras=selected_loras, seed=seed,
         )
-
-        worker = GenerateWorker(coro)
         worker.finished.connect(self._on_directions_generated)
         worker.error.connect(self._on_error)
+        self._track_worker(worker)
         worker.start()
 
     def _on_directions_generated(self, directions: dict) -> None:
@@ -301,3 +365,13 @@ class CharacterPanel(QWidget):
         self._generate_dirs_btn.setEnabled(hasattr(self, "_snapped_image"))
         self._status_label.setText(f"Error: {msg}")
         show_error(self, "Generation Failed", msg)
+
+
+# ── Module-level async functions (not methods) ──────────────────────────
+# These are passed to GenerateWorker and run in a worker thread with
+# a fresh backend client, so they must NOT reference any Qt widgets.
+
+async def _refresh_models(backend):
+    checkpoints = await backend.list_checkpoints()
+    loras = await backend.list_loras()
+    return checkpoints, loras

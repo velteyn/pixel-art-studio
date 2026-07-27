@@ -1,0 +1,64 @@
+"""Tests for pixel_studio.pipeline.direction_gen."""
+
+from __future__ import annotations
+
+import pytest
+from PIL import Image
+
+from pixel_studio.pipeline.direction_gen import DIRECTION_PROMPTS, generate_directions
+
+
+class TestDirectionPrompts:
+    def test_three_directions(self) -> None:
+        assert len(DIRECTION_PROMPTS) == 3
+
+    def test_expected_directions(self) -> None:
+        assert set(DIRECTION_PROMPTS.keys()) == {"east", "west", "north"}
+
+    def test_all_prompts_nonempty(self) -> None:
+        for direction, desc in DIRECTION_PROMPTS.items():
+            assert len(desc) > 0
+
+
+class TestGenerateDirections:
+    @pytest.mark.asyncio
+    async def test_generates_all_directions(self, mock_backend, sample_image_256x256, tmp_path) -> None:
+        result = await generate_directions(
+            mock_backend, sample_image_256x256, tmp_path,
+        )
+        assert set(result.keys()) == {"east", "west", "north"}
+
+    @pytest.mark.asyncio
+    async def test_saves_to_disk(self, mock_backend, sample_image_256x256, tmp_path) -> None:
+        await generate_directions(
+            mock_backend, sample_image_256x256, tmp_path,
+        )
+        assert (tmp_path / "east-anchor-raw.png").exists()
+        assert (tmp_path / "west-anchor-raw.png").exists()
+        assert (tmp_path / "north-anchor-raw.png").exists()
+
+    @pytest.mark.asyncio
+    async def test_calls_img2img_three_times(self, mock_backend, sample_image_256x256, tmp_path) -> None:
+        await generate_directions(
+            mock_backend, sample_image_256x256, tmp_path,
+        )
+        assert mock_backend.img2img.call_count == 3
+
+    @pytest.mark.asyncio
+    async def test_returns_images(self, mock_backend, sample_image_256x256, tmp_path) -> None:
+        result = await generate_directions(
+            mock_backend, sample_image_256x256, tmp_path,
+        )
+        for direction, img in result.items():
+            assert isinstance(img, Image.Image)
+
+    @pytest.mark.asyncio
+    async def test_passes_loras_and_seed(self, mock_backend, sample_image_256x256, tmp_path) -> None:
+        await generate_directions(
+            mock_backend, sample_image_256x256, tmp_path,
+            loras=[("my_lora", 0.7)],
+            seed=99,
+        )
+        for call in mock_backend.img2img.call_args_list:
+            assert call[1]["seed"] == 99
+            assert call[1]["loras"] == [("my_lora", 0.7)]

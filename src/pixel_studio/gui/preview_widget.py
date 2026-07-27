@@ -29,7 +29,10 @@ class PreviewWidget(QWidget):
 
         self._pixmap: QPixmap | None = None
 
-    def set_image(self, qimage: QImage) -> None:
+    def set_image(self, qimage: QImage | None = None) -> None:
+        if qimage is None or qimage.isNull():
+            self.clear()
+            return
         self._pixmap = QPixmap.fromImage(qimage)
         self._update_display()
         self.image_changed.emit()

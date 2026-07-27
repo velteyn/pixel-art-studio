@@ -19,25 +19,35 @@ class WebUIClient(BackEnd):
     def __init__(self) -> None:
         self._url: str = ""
         self._client: httpx.AsyncClient | None = None
+        logger.debug("[WebUIClient.__init__] created  id=%s", id(self))
 
     async def connect(self, url: str) -> None:
         self._url = url.rstrip("/")
+        logger.debug("[WebUIClient.connect] url=%s  creating httpx.AsyncClient  id=%s", self._url, id(self))
         self._client = httpx.AsyncClient(base_url=self._url, timeout=120.0)
+        logger.debug("[WebUIClient.connect] httpx.AsyncClient created  id=%s", id(self._client))
 
     async def is_connected(self) -> bool:
+        logger.debug("[WebUIClient.is_connected] client=%s", id(self._client) if self._client else "None")
         if not self._client:
             return False
         try:
+            logger.debug("[WebUIClient.is_connected] GET /sdapi/v1/options")
             r = await self._client.get("/sdapi/v1/options", timeout=5.0)
+            logger.debug("[WebUIClient.is_connected] status=%d", r.status_code)
             return r.status_code == 200
-        except httpx.ConnectError:
+        except httpx.ConnectError as e:
+            logger.debug("[WebUIClient.is_connected] ConnectError: %s", e)
             return False
-        except httpx.TimeoutException:
+        except httpx.TimeoutException as e:
+            logger.debug("[WebUIClient.is_connected] TimeoutException: %s", e)
             return False
 
     async def list_checkpoints(self) -> list[ModelInfo]:
+        logger.debug("[WebUIClient.list_checkpoints] GET /sdapi/v1/sd-models")
         try:
             r = await self._client.get("/sdapi/v1/sd-models")
+            logger.debug("[WebUIClient.list_checkpoints] status=%d", r.status_code)
             r.raise_for_status()
         except httpx.ConnectError as e:
             raise BackendConnectionError(f"Cannot connect to backend at {self._url}: {e}") from e
@@ -45,14 +55,18 @@ class WebUIClient(BackEnd):
             raise BackendTimeoutError(f"Request timed out: {e}") from e
         except httpx.HTTPStatusError as e:
             raise BackendError(f"Backend error: {e.response.status_code} {e.response.text}", status_code=e.response.status_code) from e
-        return [
+        models = [
             ModelInfo(name=m["title"], filename=m["filename"])
             for m in r.json()
         ]
+        logger.debug("[WebUIClient.list_checkpoints] returning %d models", len(models))
+        return models
 
     async def list_vaes(self) -> list[ModelInfo]:
+        logger.debug("[WebUIClient.list_vaes] GET /sdapi/v1/sd-vae")
         try:
             r = await self._client.get("/sdapi/v1/sd-vae")
+            logger.debug("[WebUIClient.list_vaes] status=%d", r.status_code)
             r.raise_for_status()
         except httpx.ConnectError as e:
             raise BackendConnectionError(f"Cannot connect to backend at {self._url}: {e}") from e
@@ -68,8 +82,10 @@ class WebUIClient(BackEnd):
         ]
 
     async def list_loras(self) -> list[ModelInfo]:
+        logger.debug("[WebUIClient.list_loras] GET /sdapi/v1/loras")
         try:
             r = await self._client.get("/sdapi/v1/loras")
+            logger.debug("[WebUIClient.list_loras] status=%d", r.status_code)
             r.raise_for_status()
         except httpx.ConnectError as e:
             raise BackendConnectionError(f"Cannot connect to backend at {self._url}: {e}") from e
@@ -77,10 +93,12 @@ class WebUIClient(BackEnd):
             raise BackendTimeoutError(f"Request timed out: {e}") from e
         except httpx.HTTPStatusError as e:
             raise BackendError(f"Backend error: {e.response.status_code} {e.response.text}", status_code=e.response.status_code) from e
-        return [
+        loras = [
             ModelInfo(name=l.get("name", ""), filename=l.get("filename", ""))
             for l in r.json()
         ]
+        logger.debug("[WebUIClient.list_loras] returning %d loras", len(loras))
+        return loras
 
     async def list_controlnet_models(self) -> list[ControlNetInfo]:
         try:

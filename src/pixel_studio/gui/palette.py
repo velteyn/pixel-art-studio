@@ -31,12 +31,6 @@ FONT_FAMILY = "Segoe UI, Arial, sans-serif"
 
 # ── Stylesheet ──────────────────────────────────────────────────────────
 APP_STYLESHEET = f"""
-/* ── Global ──────────────────────────────────────────────────────── */
-* {{
-    font-size: {FONT_SIZE};
-    font-family: {FONT_FAMILY};
-}}
-
 /* ── Main Window ─────────────────────────────────────────────────── */
 QMainWindow {{
     background: {BG_DARK};

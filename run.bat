@@ -20,7 +20,7 @@ if not exist ".venv\Scripts\python.exe" (
 set "PYTHONPATH=%SCRIPT_DIR%src"
 
 :: Launch
-".venv\Scripts\python.exe" -m pixel_studio.main
+".venv\Scripts\python.exe" -m pixel_studio
 
 :: If it crashed, keep window open
 if %ERRORLEVEL% NEQ 0 (

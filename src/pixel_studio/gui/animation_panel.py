@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-import asyncio
+import logging
+import threading
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
@@ -20,30 +21,72 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from pixel_studio.api.base import BackEnd
 from pixel_studio.gui.error_handler import show_error, show_warning
 from pixel_studio.gui.preview_widget import PreviewWidget
 from pixel_studio.pipeline.pose_gen import POSE_PRESETS
 
+log = logging.getLogger(__name__)
+
 
 class GenerateWorker(QThread):
+    """Run an async function in a dedicated thread with its own event loop.
+
+    Each worker creates a fresh backend client and connects it inside its
+    own event loop, so there is no cross-thread httpx state sharing.
+    """
     finished = pyqtSignal(object)
     error = pyqtSignal(str)
 
-    def __init__(self, coro):
+    def __init__(
+        self,
+        backend_type: str,
+        backend_url: str,
+        coro_fn,
+        *args,
+        **kwargs,
+    ) -> None:
         super().__init__()
-        self._coro = coro
+        self._backend_type = backend_type
+        self._backend_url = backend_url
+        self._coro_fn = coro_fn
+        self._args = args
+        self._kwargs = kwargs
+        log.debug("[GenerateWorker.__init__] created  QThread id=%s  fn=%s",
+                  id(self), coro_fn.__name__ if hasattr(coro_fn, '__name__') else str(coro_fn))
 
-    def run(self):
+    def run(self) -> None:
         import asyncio
+        from pixel_studio.api.webui_client import WebUIClient
+        from pixel_studio.api.comfyui_client import ComfyUIClient
+
+        log.debug("[GenerateWorker.run] START  thread=%s  QThread id=%s  fn=%s",
+                  threading.current_thread().name, id(self),
+                  self._coro_fn.__name__ if hasattr(self._coro_fn, '__name__') else str(self._coro_fn))
         loop = asyncio.new_event_loop()
+        log.debug("[GenerateWorker.run] event loop created  id=%s", id(loop))
         try:
-            result = loop.run_until_complete(self._coro)
+            backend = WebUIClient() if self._backend_type == "sd-webui" else ComfyUIClient()
+            log.debug("[GenerateWorker.run] backend=%s created", type(backend).__name__)
+
+            log.debug("[GenerateWorker.run] calling backend.connect(%s)", self._backend_url)
+            loop.run_until_complete(backend.connect(self._backend_url))
+            log.debug("[GenerateWorker.run] backend.connect DONE")
+
+            log.debug("[GenerateWorker.run] calling coro_fn(backend, ...)")
+            result = loop.run_until_complete(
+                self._coro_fn(backend, *self._args, **self._kwargs)
+            )
+            log.debug("[GenerateWorker.run] coro_fn DONE  result type=%s", type(result).__name__)
             self.finished.emit(result)
+            log.debug("[GenerateWorker.run] finished signal emitted")
         except Exception as e:
+            log.debug("[GenerateWorker.run] EXCEPTION: %s", e, exc_info=True)
             self.error.emit(str(e))
+            log.debug("[GenerateWorker.run] error signal emitted")
         finally:
+            log.debug("[GenerateWorker.run] closing event loop  id=%s", id(loop))
             loop.close()
+            log.debug("[GenerateWorker.run] END  QThread id=%s", id(self))
 
 
 class AnimationPanel(QWidget):
@@ -51,12 +94,14 @@ class AnimationPanel(QWidget):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self._backend: BackEnd | None = None
+        self._backend_type: str = "sd-webui"
+        self._backend_url: str = ""
         self._anchor_image = None
         self._output_dir = Path("output/animations")
         self._pose_boards: dict = {}
         self._recovered_frames: dict[str, list] = {}
         self._aligned_frames: dict[str, list] = {}
+        self._workers: list[GenerateWorker] = []
 
         layout = QVBoxLayout(self)
 
@@ -131,11 +176,28 @@ class AnimationPanel(QWidget):
         self._status_label = QLabel("")
         layout.addWidget(self._status_label)
 
-    def set_backend(self, backend: BackEnd) -> None:
-        self._backend = backend
+    def set_backend(self, backend_type: str, backend_url: str) -> None:
+        self._backend_type = backend_type
+        self._backend_url = backend_url
 
     def set_anchor(self, anchor_image) -> None:
         self._anchor_image = anchor_image
+
+    def _track_worker(self, worker: GenerateWorker) -> None:
+        log.debug("[AnimationPanel._track_worker] tracking QThread id=%s  (total=%d)",
+                  id(worker), len(self._workers) + 1)
+        self._workers.append(worker)
+        worker.finished.connect(lambda _: self._cleanup_worker(worker))
+        worker.error.connect(lambda _: self._cleanup_worker(worker))
+
+    def _cleanup_worker(self, worker: GenerateWorker) -> None:
+        log.debug("[AnimationPanel._cleanup_worker] cleaning QThread id=%s  (total before=%d)",
+                  id(worker), len(self._workers))
+        try:
+            self._workers.remove(worker)
+        except ValueError:
+            pass
+        log.debug("[AnimationPanel._cleanup_worker] done  (total after=%d)", len(self._workers))
 
     def _set_action_buttons_enabled(self, gen: bool, recover: bool, snap: bool, align: bool) -> None:
         self._generate_btn.setEnabled(gen)
@@ -144,7 +206,7 @@ class AnimationPanel(QWidget):
         self._align_btn.setEnabled(align)
 
     def _on_generate(self) -> None:
-        if not self._backend:
+        if not self._backend_url:
             show_warning(self, "Settings", "Connect to a backend first")
             return
 
@@ -165,16 +227,15 @@ class AnimationPanel(QWidget):
         from pixel_studio.pipeline.pose_gen import generate_pose_boards
 
         seed = self._seed_spin.value()
-        strength = self._strength_slider.value() / 100
 
-        coro = generate_pose_boards(
-            self._backend, self._anchor_image, self._output_dir,
+        worker = GenerateWorker(
+            self._backend_type, self._backend_url,
+            generate_pose_boards, self._anchor_image, self._output_dir,
             actions=actions, seed=seed,
         )
-
-        worker = GenerateWorker(coro)
         worker.finished.connect(self._on_boards_generated)
         worker.error.connect(self._on_error)
+        self._track_worker(worker)
         worker.start()
 
     def _on_boards_generated(self, boards: dict) -> None:
