@@ -17,7 +17,7 @@ SNAPPER_BIN = shutil.which("spritefusion-pixel-snapper")
 def pixel_snap(
     input_path: str | Path,
     output_dir: str | Path,
-    k_colors: int = 256,
+    k_colors: int = 32,
     target_size: tuple[int, int] = (1024, 1024),
 ) -> dict[str, Image.Image]:
     input_path = Path(input_path)
@@ -51,7 +51,7 @@ def pixel_snap(
 
 def pixel_snap_image(
     image: Image.Image,
-    k_colors: int = 256,
+    k_colors: int = 32,
     target_size: tuple[int, int] = (1024, 1024),
 ) -> Image.Image:
     if SNAPPER_BIN:
@@ -145,14 +145,11 @@ def _kmeans_quantize(arr: np.ndarray, k: int) -> np.ndarray:
     indices = np.random.choice(len(flat), n_samples, replace=False)
     samples = flat[indices]
 
-    from numpy.linalg import norm
-
     rng = np.random.RandomState(42)
     centroids = samples[rng.choice(n_samples, min(k, n_samples), replace=False)].copy()
 
     for _ in range(10):
-        dists = norm(flat[:, None] - centroids[None, :], axis=2)
-        labels = dists.argmin(axis=1)
+        labels = _assign_labels(flat, centroids)
 
         new_centroids = np.zeros_like(centroids)
         for i in range(len(centroids)):
@@ -163,11 +160,17 @@ def _kmeans_quantize(arr: np.ndarray, k: int) -> np.ndarray:
                 new_centroids[i] = centroids[i]
         centroids = new_centroids
 
-    dists = norm(flat[:, None] - centroids[None, :], axis=2)
-    labels = dists.argmin(axis=1)
-
+    labels = _assign_labels(flat, centroids)
     result = centroids[labels].astype(np.uint8)
     return result.reshape(h, w, 3)
+
+
+def _assign_labels(flat: np.ndarray, centroids: np.ndarray) -> np.ndarray:
+    dists = np.zeros((len(flat), len(centroids)), dtype=np.float32)
+    for i, c in enumerate(centroids):
+        diff = flat - c
+        dists[:, i] = np.sqrt(np.sum(diff * diff, axis=1))
+    return dists.argmin(axis=1)
 
 
 def _edge_gradient_1d(arr: np.ndarray, axis: int) -> np.ndarray:

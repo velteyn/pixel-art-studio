@@ -65,6 +65,10 @@ class BackEnd(ABC):
         cfg_scale: float = 7.0,
         seed: int = -1,
         batch_size: int = 1,
+        loras: list[tuple[str, float]] | None = None,
+        controlnet: dict | None = None,
+        sampler_name: str = "euler",
+        clip_skip: int = 1,
     ) -> ImageResult: ...
 
     @abstractmethod
@@ -73,12 +77,16 @@ class BackEnd(ABC):
         prompt: str,
         image: Image.Image,
         negative_prompt: str = "",
+        checkpoint: str | None = None,
         strength: float = 0.75,
         width: int = 1024,
         height: int = 1024,
         steps: int = 30,
         cfg_scale: float = 7.0,
         seed: int = -1,
+        loras: list[tuple[str, float]] | None = None,
+        sampler_name: str = "euler",
+        clip_skip: int = 1,
     ) -> ImageResult: ...
 
     @staticmethod

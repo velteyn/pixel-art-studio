@@ -62,3 +62,22 @@ class TestGenerateDirections:
         for call in mock_backend.img2img.call_args_list:
             assert call[1]["seed"] == 99
             assert call[1]["loras"] == [("my_lora", 0.7)]
+
+    @pytest.mark.asyncio
+    async def test_custom_strength(self, mock_backend, sample_image_256x256, tmp_path) -> None:
+        await generate_directions(
+            mock_backend, sample_image_256x256, tmp_path,
+            strength=0.80,
+        )
+        for call in mock_backend.img2img.call_args_list:
+            assert call[1]["strength"] == 0.80
+
+    @pytest.mark.asyncio
+    async def test_custom_sampler_and_clip_skip(self, mock_backend, sample_image_256x256, tmp_path) -> None:
+        await generate_directions(
+            mock_backend, sample_image_256x256, tmp_path,
+            sampler="ddim", clip_skip=3,
+        )
+        for call in mock_backend.img2img.call_args_list:
+            assert call[1]["sampler_name"] == "ddim"
+            assert call[1]["clip_skip"] == 3

@@ -8,7 +8,10 @@ from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtGui import QImage
 from PyQt6.QtWidgets import (
     QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
     QFormLayout,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -26,6 +29,40 @@ from pixel_studio.gui.preview_widget import PreviewWidget
 from pixel_studio.pipeline.pose_gen import POSE_PRESETS
 
 log = logging.getLogger(__name__)
+
+
+class SnapAllWorker(QThread):
+    """Pixel-snap all recovered frames in a background thread."""
+    finished = pyqtSignal(object)
+    error = pyqtSignal(str)
+
+    def __init__(self, recovered_frames, output_dir, k_colors: int = 32):
+        super().__init__()
+        self._recovered_frames = recovered_frames
+        self._output_dir = output_dir
+        self._k_colors = k_colors
+
+    def run(self):
+        log.debug("[SnapAllWorker.run] START  thread=%s  k_colors=%d", threading.current_thread().name, self._k_colors)
+        try:
+            from pixel_studio.pipeline.pixel_snap import pixel_snap_image
+            result = {}
+            for action, frames in self._recovered_frames.items():
+                snapped_frames = []
+                for i, frame in enumerate(frames):
+                    log.debug("[SnapAllWorker.run] snapping %s frame %d", action, i)
+                    snapped = pixel_snap_image(frame, k_colors=self._k_colors, target_size=(256, 256))
+                    out_dir = self._output_dir / action / "snapped"
+                    out_dir.mkdir(parents=True, exist_ok=True)
+                    snapped.save(out_dir / f"{action}_snapped_{i:03d}.png")
+                    snapped_frames.append(snapped)
+                result[action] = snapped_frames
+            log.debug("[SnapAllWorker.run] DONE")
+            self.finished.emit(result)
+        except Exception as e:
+            log.debug("[SnapAllWorker.run] EXCEPTION: %s", e, exc_info=True)
+            self.error.emit(str(e))
+        log.debug("[SnapAllWorker.run] END")
 
 
 class GenerateWorker(QThread):
@@ -119,27 +156,79 @@ class AnimationPanel(QWidget):
         layout.addWidget(actions_group)
 
         params_group = QGroupBox("Parameters")
-        params_layout = QFormLayout()
+        params_grid = QGridLayout()
 
+        # Row 0: Seed | Steps | CFG
         self._seed_spin = QSpinBox()
         self._seed_spin.setRange(-1, 999999999)
         self._seed_spin.setValue(-1)
         self._seed_spin.setSpecialValueText("Random")
-        params_layout.addRow("Seed:", self._seed_spin)
+        self._seed_spin.setToolTip("RNG seed. -1 = random each generation.")
+        params_grid.addWidget(QLabel("Seed:"), 0, 0)
+        params_grid.addWidget(self._seed_spin, 0, 1)
 
-        self._strength_slider = QSlider(Qt.Orientation.Horizontal)
-        self._strength_slider.setRange(10, 100)
-        self._strength_slider.setValue(70)
-        self._strength_label = QLabel("0.70")
-        self._strength_slider.valueChanged.connect(
-            lambda v: self._strength_label.setText(f"{v/100:.2f}")
-        )
-        str_layout = QHBoxLayout()
-        str_layout.addWidget(self._strength_slider)
-        str_layout.addWidget(self._strength_label)
-        params_layout.addRow("Denoise Strength:", str_layout)
+        self._steps_spin = QSpinBox()
+        self._steps_spin.setRange(1, 150)
+        self._steps_spin.setValue(30)
+        self._steps_spin.setToolTip("Sampling steps. Higher = slower but more refined.")
+        params_grid.addWidget(QLabel("Steps:"), 0, 2)
+        params_grid.addWidget(self._steps_spin, 0, 3)
 
-        params_group.setLayout(params_layout)
+        self._cfg_spin = QSpinBox()
+        self._cfg_spin.setRange(1, 30)
+        self._cfg_spin.setValue(7)
+        self._cfg_spin.setToolTip("CFG scale. Higher = closer to prompt.")
+        params_grid.addWidget(QLabel("CFG:"), 0, 4)
+        params_grid.addWidget(self._cfg_spin, 0, 5)
+
+        # Row 1: Sampler | Clip Skip | Colors
+        self._sampler_combo = QComboBox()
+        self._sampler_combo.addItems(["euler", "dpmpp_2m", "ddim", "dpmpp_sde", "uni_pc"])
+        self._sampler_combo.setToolTip("Sampler algorithm.")
+        params_grid.addWidget(QLabel("Sampler:"), 1, 0)
+        params_grid.addWidget(self._sampler_combo, 1, 1)
+
+        self._clip_skip_spin = QSpinBox()
+        self._clip_skip_spin.setRange(1, 5)
+        self._clip_skip_spin.setValue(1)
+        self._clip_skip_spin.setToolTip("Skip last N CLIP layers. Higher = more abstract.")
+        params_grid.addWidget(QLabel("Clip Skip:"), 1, 2)
+        params_grid.addWidget(self._clip_skip_spin, 1, 3)
+
+        self._colors_spin = QSpinBox()
+        self._colors_spin.setRange(2, 256)
+        self._colors_spin.setValue(32)
+        self._colors_spin.setToolTip("Target palette size for pixel snap quantization.")
+        params_grid.addWidget(QLabel("Colors:"), 1, 4)
+        params_grid.addWidget(self._colors_spin, 1, 5)
+
+        # Row 2: Denoise | Width | Height
+        self._denoise_spin = QDoubleSpinBox()
+        self._denoise_spin.setRange(0.10, 1.00)
+        self._denoise_spin.setValue(0.70)
+        self._denoise_spin.setSingleStep(0.05)
+        self._denoise_spin.setDecimals(2)
+        self._denoise_spin.setToolTip("Denoise strength for img2img (pose boards).")
+        params_grid.addWidget(QLabel("Denoise:"), 2, 0)
+        params_grid.addWidget(self._denoise_spin, 2, 1)
+
+        self._width_spin = QSpinBox()
+        self._width_spin.setRange(64, 2048)
+        self._width_spin.setValue(2048)
+        self._width_spin.setSingleStep(64)
+        self._width_spin.setToolTip("Pose board width in pixels.")
+        params_grid.addWidget(QLabel("Width:"), 2, 2)
+        params_grid.addWidget(self._width_spin, 2, 3)
+
+        self._height_spin = QSpinBox()
+        self._height_spin.setRange(64, 2048)
+        self._height_spin.setValue(1536)
+        self._height_spin.setSingleStep(64)
+        self._height_spin.setToolTip("Pose board height in pixels.")
+        params_grid.addWidget(QLabel("Height:"), 2, 4)
+        params_grid.addWidget(self._height_spin, 2, 5)
+
+        params_group.setLayout(params_grid)
         layout.addWidget(params_group)
 
         btn_layout = QHBoxLayout()
@@ -226,12 +315,18 @@ class AnimationPanel(QWidget):
 
         from pixel_studio.pipeline.pose_gen import generate_pose_boards
 
-        seed = self._seed_spin.value()
-
         worker = GenerateWorker(
             self._backend_type, self._backend_url,
             generate_pose_boards, self._anchor_image, self._output_dir,
-            actions=actions, seed=seed,
+            actions=actions,
+            seed=self._seed_spin.value(),
+            strength=self._denoise_spin.value(),
+            steps=self._steps_spin.value(),
+            cfg_scale=float(self._cfg_spin.value()),
+            sampler=self._sampler_combo.currentText(),
+            clip_skip=self._clip_skip_spin.value(),
+            canvas_w=self._width_spin.value(),
+            canvas_h=self._height_spin.value(),
         )
         worker.finished.connect(self._on_boards_generated)
         worker.error.connect(self._on_error)
@@ -276,22 +371,29 @@ class AnimationPanel(QWidget):
             return
 
         self._set_action_buttons_enabled(False, False, False, False)
-        self._status_label.setText("Pixel snapping all frames...")
+        self._status_label.setText("Pixel snapping all frames... (this may take a moment)")
 
-        from pixel_studio.pipeline.pixel_snap import pixel_snap_image
+        worker = SnapAllWorker(self._recovered_frames, self._output_dir, k_colors=self._colors_spin.value())
+        worker.finished.connect(self._on_snap_all_done)
+        worker.error.connect(self._on_snap_all_error)
+        self._track_worker(worker)
+        worker.start()
 
-        for action, frames in self._recovered_frames.items():
-            snapped_frames = []
-            for i, frame in enumerate(frames):
-                snapped = pixel_snap_image(frame, target_size=(256, 256))
-                out_dir = self._output_dir / action / "snapped"
-                out_dir.mkdir(parents=True, exist_ok=True)
-                snapped.save(out_dir / f"{action}_snapped_{i:03d}.png")
-                snapped_frames.append(snapped)
-            self._recovered_frames[action] = snapped_frames
-
+    def _on_snap_all_done(self, snapped: dict) -> None:
+        log.debug("[AnimationPanel._on_snap_all_done] CALLED")
+        self._recovered_frames = snapped
         self._set_action_buttons_enabled(True, True, True, True)
         self._status_label.setText("All frames snapped")
+
+    def _on_snap_all_error(self, msg: str) -> None:
+        log.debug("[AnimationPanel._on_snap_all_error] msg=%s", msg)
+        self._set_action_buttons_enabled(True, True, True, False)
+        hint = ""
+        if "allocate" in msg.lower() or "memory" in msg.lower() or "oom" in msg.lower():
+            current = self._colors_spin.value()
+            hint = f"\n\nHint: Try reducing Colors ({current} → {max(2, current // 2)}) or reducing image dimensions."
+        self._status_label.setText(f"Error: {msg}")
+        show_error(self, "Pixel Snap Failed", msg + hint)
 
     def _on_align(self) -> None:
         if not self._recovered_frames:
@@ -349,5 +451,10 @@ class AnimationPanel(QWidget):
 
     def _on_error(self, msg: str) -> None:
         self._set_action_buttons_enabled(True, bool(self._pose_boards), bool(self._recovered_frames), bool(self._recovered_frames))
+        hint = ""
+        if "no image generated" in msg.lower():
+            hint = "\n\nHint: Try increasing Steps or changing Sampler."
+        elif "timed out" in msg.lower() or "timeout" in msg.lower():
+            hint = f"\n\nHint: Try reducing Steps ({self._steps_spin.value()} → {max(5, self._steps_spin.value() - 10)}) or reducing Width×Height."
         self._status_label.setText(f"Error: {msg}")
-        show_error(self, "Generation Failed", msg)
+        show_error(self, "Generation Failed", msg + hint)

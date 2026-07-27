@@ -84,6 +84,30 @@ class TestCharacterPanel:
         assert p._backend_type == "sd-webui"
         assert p._backend_url == "http://127.0.0.1:7860"
 
+    def test_has_new_parameter_widgets(self) -> None:
+        p = CharacterPanel()
+        assert hasattr(p, "_sampler_combo")
+        assert hasattr(p, "_clip_skip_spin")
+        assert hasattr(p, "_colors_spin")
+        assert hasattr(p, "_denoise_spin")
+        assert hasattr(p, "_width_spin")
+        assert hasattr(p, "_height_spin")
+
+    def test_sampler_combo_items(self) -> None:
+        p = CharacterPanel()
+        items = [p._sampler_combo.itemText(i) for i in range(p._sampler_combo.count())]
+        assert "euler" in items
+        assert "dpmpp_2m" in items
+        assert "ddim" in items
+
+    def test_character_panel_defaults(self) -> None:
+        p = CharacterPanel()
+        assert p._clip_skip_spin.value() == 1
+        assert p._colors_spin.value() == 32
+        assert p._denoise_spin.value() == 0.45
+        assert p._width_spin.value() == 1024
+        assert p._height_spin.value() == 1024
+
 
 class TestAnimationPanel:
     def test_creation(self) -> None:
@@ -113,6 +137,23 @@ class TestAnimationPanel:
         p.set_backend("comfyui", "http://127.0.0.1:8188")
         assert p._backend_type == "comfyui"
         assert p._backend_url == "http://127.0.0.1:8188"
+
+    def test_has_new_parameter_widgets(self) -> None:
+        p = AnimationPanel()
+        assert hasattr(p, "_sampler_combo")
+        assert hasattr(p, "_clip_skip_spin")
+        assert hasattr(p, "_colors_spin")
+        assert hasattr(p, "_denoise_spin")
+        assert hasattr(p, "_width_spin")
+        assert hasattr(p, "_height_spin")
+
+    def test_animation_panel_defaults(self) -> None:
+        p = AnimationPanel()
+        assert p._clip_skip_spin.value() == 1
+        assert p._colors_spin.value() == 32
+        assert p._denoise_spin.value() == 0.70
+        assert p._width_spin.value() == 2048
+        assert p._height_spin.value() == 1536
 
 
 class TestSpriteSheetPanel:

@@ -100,3 +100,32 @@ class TestGeneratePoseBoards:
         img = result["shoot"]
         assert isinstance(img, Image.Image)
         assert img.mode == "RGBA"
+
+    @pytest.mark.asyncio
+    async def test_custom_strength(self, mock_backend, sample_image_256x256, tmp_path) -> None:
+        await generate_pose_boards(
+            mock_backend, sample_image_256x256, tmp_path,
+            actions=["idle"], strength=0.85,
+        )
+        call_kwargs = mock_backend.img2img.call_args
+        assert call_kwargs[1]["strength"] == 0.85
+
+    @pytest.mark.asyncio
+    async def test_custom_canvas_size(self, mock_backend, sample_image_256x256, tmp_path) -> None:
+        await generate_pose_boards(
+            mock_backend, sample_image_256x256, tmp_path,
+            actions=["idle"], canvas_w=1024, canvas_h=1024,
+        )
+        call_kwargs = mock_backend.img2img.call_args
+        assert call_kwargs[1]["width"] == 1024
+        assert call_kwargs[1]["height"] == 1024
+
+    @pytest.mark.asyncio
+    async def test_custom_sampler_and_clip_skip(self, mock_backend, sample_image_256x256, tmp_path) -> None:
+        await generate_pose_boards(
+            mock_backend, sample_image_256x256, tmp_path,
+            actions=["idle"], sampler="dpmpp_sde", clip_skip=2,
+        )
+        call_kwargs = mock_backend.img2img.call_args
+        assert call_kwargs[1]["sampler_name"] == "dpmpp_sde"
+        assert call_kwargs[1]["clip_skip"] == 2

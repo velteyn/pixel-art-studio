@@ -137,6 +137,33 @@ class TestComfyUIWorkflow:
         assert wf["5"]["inputs"]["width"] == 512
         assert wf["6"]["inputs"]["text"] == "test prompt"
 
+    def test_build_txt2img_workflow_with_sampler(self, client: ComfyUIClient) -> None:
+        wf = client._build_txt2img_workflow(
+            "prompt", "", None, 512, 512, 20, 7.0, 42, 1, None, None,
+            sampler_name="dpmpp_2m",
+        )
+        assert wf["3"]["inputs"]["sampler_name"] == "dpmpp_2m"
+
+    def test_build_txt2img_workflow_with_clip_skip(self, client: ComfyUIClient) -> None:
+        wf = client._build_txt2img_workflow(
+            "prompt", "", None, 512, 512, 20, 7.0, 42, 1, None, None,
+            clip_skip=3,
+        )
+        assert "11" in wf
+        assert wf["11"]["class_type"] == "CLIPSetLastLayer"
+        assert wf["11"]["inputs"]["stop_at_clip_layer"] == -3
+        assert wf["6"]["inputs"]["clip"] == ["11", 0]
+        assert wf["7"]["inputs"]["clip"] == ["11", 0]
+
+    def test_build_txt2img_workflow_no_clip_skip_when_1(self, client: ComfyUIClient) -> None:
+        wf = client._build_txt2img_workflow(
+            "prompt", "", None, 512, 512, 20, 7.0, 42, 1, None, None,
+            clip_skip=1,
+        )
+        assert "11" not in wf
+        assert wf["6"]["inputs"]["clip"] == ["4", 1]
+        assert wf["7"]["inputs"]["clip"] == ["4", 1]
+
     def test_build_img2img_workflow_structure(self, client: ComfyUIClient) -> None:
         wf = client._build_img2img_workflow(
             "prompt", "neg", "uploaded.png", 0.65, 512, 512, 25, 7.0, -1, None,
@@ -146,6 +173,22 @@ class TestComfyUIWorkflow:
         assert "10" in wf  # VAEEncode
         assert wf["1"]["inputs"]["image"] == "uploaded.png"
         assert wf["3"]["inputs"]["denoise"] == 0.65
+
+    def test_build_img2img_workflow_with_sampler(self, client: ComfyUIClient) -> None:
+        wf = client._build_img2img_workflow(
+            "prompt", "neg", "img.png", 0.7, 512, 512, 20, 7.0, 42, None,
+            sampler_name="ddim",
+        )
+        assert wf["3"]["inputs"]["sampler_name"] == "ddim"
+
+    def test_build_img2img_workflow_with_clip_skip(self, client: ComfyUIClient) -> None:
+        wf = client._build_img2img_workflow(
+            "prompt", "neg", "img.png", 0.7, 512, 512, 20, 7.0, 42, None,
+            clip_skip=2,
+        )
+        assert "11" in wf
+        assert wf["11"]["class_type"] == "CLIPSetLastLayer"
+        assert wf["11"]["inputs"]["stop_at_clip_layer"] == -2
 
     def test_txt2img_seed_random_becomes_zero(self, client: ComfyUIClient) -> None:
         wf = client._build_txt2img_workflow(

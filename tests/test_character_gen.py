@@ -71,6 +71,33 @@ class TestGenerateAnchor:
         assert call_kwargs[1]["seed"] == 42
 
     @pytest.mark.asyncio
+    async def test_passes_steps_and_cfg(self, mock_backend, tmp_path) -> None:
+        await generate_anchor(
+            mock_backend, "a mage", tmp_path, steps=50, cfg_scale=12.0,
+        )
+        call_kwargs = mock_backend.txt2img.call_args
+        assert call_kwargs[1]["steps"] == 50
+        assert call_kwargs[1]["cfg_scale"] == 12.0
+
+    @pytest.mark.asyncio
+    async def test_passes_sampler_and_clip_skip(self, mock_backend, tmp_path) -> None:
+        await generate_anchor(
+            mock_backend, "a mage", tmp_path, sampler="dpmpp_2m", clip_skip=2,
+        )
+        call_kwargs = mock_backend.txt2img.call_args
+        assert call_kwargs[1]["sampler_name"] == "dpmpp_2m"
+        assert call_kwargs[1]["clip_skip"] == 2
+
+    @pytest.mark.asyncio
+    async def test_passes_width_and_height(self, mock_backend, tmp_path) -> None:
+        await generate_anchor(
+            mock_backend, "a mage", tmp_path, width=512, height=768,
+        )
+        call_kwargs = mock_backend.txt2img.call_args
+        assert call_kwargs[1]["width"] == 512
+        assert call_kwargs[1]["height"] == 768
+
+    @pytest.mark.asyncio
     async def test_no_images_raises(self, mock_backend, tmp_path) -> None:
         from pixel_studio.api.base import ImageResult
         mock_backend.txt2img.return_value = ImageResult(images=[])

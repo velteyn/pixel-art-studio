@@ -117,10 +117,13 @@ class ComfyUIClient(BackEnd):
         batch_size: int = 1,
         loras: list[tuple[str, float]] | None = None,
         controlnet: dict[str, Any] | None = None,
+        sampler_name: str = "euler",
+        clip_skip: int = 1,
     ) -> ImageResult:
         workflow = self._build_txt2img_workflow(
             prompt, negative_prompt, checkpoint, width, height,
             steps, cfg_scale, seed, batch_size, loras, controlnet,
+            sampler_name=sampler_name, clip_skip=clip_skip,
         )
         return await self._run_workflow(workflow)
 
@@ -129,6 +132,7 @@ class ComfyUIClient(BackEnd):
         prompt: str,
         image: Image.Image,
         negative_prompt: str = "",
+        checkpoint: str | None = None,
         strength: float = 0.75,
         width: int = 1024,
         height: int = 1024,
@@ -136,111 +140,140 @@ class ComfyUIClient(BackEnd):
         cfg_scale: float = 7.0,
         seed: int = -1,
         loras: list[tuple[str, float]] | None = None,
+        sampler_name: str = "euler",
+        clip_skip: int = 1,
     ) -> ImageResult:
         uploaded = await self.upload_image(image)
         workflow = self._build_img2img_workflow(
             prompt, negative_prompt, uploaded, strength,
             width, height, steps, cfg_scale, seed, loras,
+            checkpoint=checkpoint,
+            sampler_name=sampler_name, clip_skip=clip_skip,
         )
         return await self._run_workflow(workflow)
 
     def _build_txt2img_workflow(
         self, prompt, negative_prompt, checkpoint, width, height,
         steps, cfg_scale, seed, batch_size, loras, controlnet,
+        sampler_name="euler", clip_skip=1,
     ) -> dict:
-        workflow = {
-            "3": {
-                "inputs": {
-                    "seed": seed if seed >= 0 else 0,
-                    "steps": steps,
-                    "cfg": cfg_scale,
-                    "sampler_name": "euler",
-                    "scheduler": "normal",
-                    "denoise": 1.0,
-                    "model": ["4", 0],
-                    "positive": ["6", 0],
-                    "negative": ["7", 0],
-                    "latent_image": ["5", 0],
-                },
-                "class_type": "KSampler",
+        next_node = "11"
+        nodes = {}
+
+        if clip_skip > 1:
+            nodes["11"] = {
+                "inputs": {"stop_at_clip_layer": -clip_skip, "clip": ["4", 1]},
+                "class_type": "CLIPSetLastLayer",
+            }
+            pos_clip_ref = ["11", 0]
+            neg_clip_ref = ["11", 0]
+        else:
+            pos_clip_ref = ["4", 1]
+            neg_clip_ref = ["4", 1]
+
+        nodes["3"] = {
+            "inputs": {
+                "seed": seed if seed >= 0 else 0,
+                "steps": steps,
+                "cfg": cfg_scale,
+                "sampler_name": sampler_name,
+                "scheduler": "normal",
+                "denoise": 1.0,
+                "model": ["4", 0],
+                "positive": ["6", 0],
+                "negative": ["7", 0],
+                "latent_image": ["5", 0],
             },
-            "4": {
-                "inputs": {"ckpt_name": checkpoint or ""},
-                "class_type": "CheckpointLoaderSimple",
-            },
-            "5": {
-                "inputs": {"width": width, "height": height, "batch_size": batch_size},
-                "class_type": "EmptyLatentImage",
-            },
-            "6": {
-                "inputs": {"text": prompt, "clip": ["4", 1]},
-                "class_type": "CLIPTextEncode",
-            },
-            "7": {
-                "inputs": {"text": negative_prompt, "clip": ["4", 1]},
-                "class_type": "CLIPTextEncode",
-            },
-            "8": {
-                "inputs": {"samples": ["3", 0], "vae": ["4", 2]},
-                "class_type": "VAEDecode",
-            },
-            "9": {
-                "inputs": {"filename_prefix": "pixel_studio", "images": ["8", 0]},
-                "class_type": "SaveImage",
-            },
+            "class_type": "KSampler",
         }
-        return workflow
+        nodes["4"] = {
+            "inputs": {"ckpt_name": checkpoint or ""},
+            "class_type": "CheckpointLoaderSimple",
+        }
+        nodes["5"] = {
+            "inputs": {"width": width, "height": height, "batch_size": batch_size},
+            "class_type": "EmptyLatentImage",
+        }
+        nodes["6"] = {
+            "inputs": {"text": prompt, "clip": pos_clip_ref},
+            "class_type": "CLIPTextEncode",
+        }
+        nodes["7"] = {
+            "inputs": {"text": negative_prompt, "clip": neg_clip_ref},
+            "class_type": "CLIPTextEncode",
+        }
+        nodes["8"] = {
+            "inputs": {"samples": ["3", 0], "vae": ["4", 2]},
+            "class_type": "VAEDecode",
+        }
+        nodes["9"] = {
+            "inputs": {"filename_prefix": "pixel_studio", "images": ["8", 0]},
+            "class_type": "SaveImage",
+        }
+        return nodes
 
     def _build_img2img_workflow(
         self, prompt, negative_prompt, image_name, strength,
         width, height, steps, cfg_scale, seed, loras,
+        checkpoint=None, sampler_name="euler", clip_skip=1,
     ) -> dict:
-        workflow = {
-            "1": {
-                "inputs": {"image": image_name},
-                "class_type": "LoadImage",
-            },
-            "3": {
-                "inputs": {
-                    "seed": seed if seed >= 0 else 0,
-                    "steps": steps,
-                    "cfg": cfg_scale,
-                    "sampler_name": "euler",
-                    "scheduler": "normal",
-                    "denoise": strength,
-                    "model": ["4", 0],
-                    "positive": ["6", 0],
-                    "negative": ["7", 0],
-                    "latent_image": ["10", 0],
-                },
-                "class_type": "KSampler",
-            },
-            "4": {
-                "inputs": {"ckpt_name": ""},
-                "class_type": "CheckpointLoaderSimple",
-            },
-            "6": {
-                "inputs": {"text": prompt, "clip": ["4", 1]},
-                "class_type": "CLIPTextEncode",
-            },
-            "7": {
-                "inputs": {"text": negative_prompt, "clip": ["4", 1]},
-                "class_type": "CLIPTextEncode",
-            },
-            "10": {
-                "inputs": {"pixels": ["1", 0], "vae": ["4", 2]},
-                "class_type": "VAEEncode",
-            },
-            "8": {
-                "inputs": {"samples": ["3", 0], "vae": ["4", 2]},
-                "class_type": "VAEDecode",
-            },
-            "9": {
-                "inputs": {"filename_prefix": "pixel_studio", "images": ["8", 0]},
-                "class_type": "SaveImage",
-            },
+        nodes = {}
+
+        if clip_skip > 1:
+            nodes["11"] = {
+                "inputs": {"stop_at_clip_layer": -clip_skip, "clip": ["4", 1]},
+                "class_type": "CLIPSetLastLayer",
+            }
+            pos_clip_ref = ["11", 0]
+            neg_clip_ref = ["11", 0]
+        else:
+            pos_clip_ref = ["4", 1]
+            neg_clip_ref = ["4", 1]
+
+        nodes["1"] = {
+            "inputs": {"image": image_name},
+            "class_type": "LoadImage",
         }
-        return workflow
+        nodes["3"] = {
+            "inputs": {
+                "seed": seed if seed >= 0 else 0,
+                "steps": steps,
+                "cfg": cfg_scale,
+                "sampler_name": sampler_name,
+                "scheduler": "normal",
+                "denoise": strength,
+                "model": ["4", 0],
+                "positive": ["6", 0],
+                "negative": ["7", 0],
+                "latent_image": ["10", 0],
+            },
+            "class_type": "KSampler",
+        }
+        nodes["4"] = {
+            "inputs": {"ckpt_name": checkpoint or ""},
+            "class_type": "CheckpointLoaderSimple",
+        }
+        nodes["6"] = {
+            "inputs": {"text": prompt, "clip": pos_clip_ref},
+            "class_type": "CLIPTextEncode",
+        }
+        nodes["7"] = {
+            "inputs": {"text": negative_prompt, "clip": neg_clip_ref},
+            "class_type": "CLIPTextEncode",
+        }
+        nodes["10"] = {
+            "inputs": {"pixels": ["1", 0], "vae": ["4", 2]},
+            "class_type": "VAEEncode",
+        }
+        nodes["8"] = {
+            "inputs": {"samples": ["3", 0], "vae": ["4", 2]},
+            "class_type": "VAEDecode",
+        }
+        nodes["9"] = {
+            "inputs": {"filename_prefix": "pixel_studio", "images": ["8", 0]},
+            "class_type": "SaveImage",
+        }
+        return nodes
 
     async def _run_workflow(self, workflow: dict) -> ImageResult:
         prompt_id = str(uuid.uuid4())

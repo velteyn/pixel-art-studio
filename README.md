@@ -39,11 +39,44 @@ All processing runs **100% locally** — no cloud APIs, no data leaves your mach
 
 ### Recommended Models
 
-- **Checkpoint:** `aziibpixelmix_v10.safetensors` (pixel art SD1.5) or any SD1.5/SDXL model
-- **LoRA:** `pixel-art-xl-v1.1.safetensors` (optional, for better pixel art output)
-- **ControlNet:** Not required but supported (openpose, depth, canny, lineart)
-
 Models are shared between ComfyUI and WebUI via `ComfyUI/extra_model_paths.yaml` — no duplicate downloads needed.
+
+#### Checkpoints
+
+| Model | Type | Resolution | Trigger Word | Best Settings | Civitai |
+|-------|------|------------|--------------|---------------|---------|
+| **aziibpixelmix_v10** | SD1.5 | 512–1024 | None required | CFG 1–2, Steps 4–8 (LCM fast mode) or CFG 7, Steps 30 (standard) | [Link](https://civitai.com/models/195730) |
+| **PixelMonster** | SD1.5 | 512–1024 | None (but "pixel art, 16-bit" helps) | CFG 7, Steps 30 | [Link](https://civitai.com/models/1034297) |
+| **Pixel Art Sprite Diffusion** | SD1.5 | 512 | `PixelartFSS` | CFG 7, Steps 30 | [Link](https://civitai.com/models/75574) |
+| **Pixel Art Diffusion XL** | SDXL | 1024 | `Pixel art` at prompt start | CFG 4–12, Steps 20–30 | [Link](https://civitai.com/models/277680) |
+| **Super_PixelArt_XL_M_V2.0** | SDXL | 1024 | `pixelart, sprite` | DPM++ SDE Karras, 5 steps, CFG 1 | [Link](https://civitai.com/models/822320) |
+| **Illustrious PixelArt from HaDeS** v6 | Illustrious/SDXL | 512–768 | None | Euler a, CFG 3–4, Steps 20–30 | [Link](https://civitai.com/models/1732312) |
+| **Nova Pixels XL** v3 | Illustrious/SDXL | 1024 | See prompt template below | Euler a, CFG 4–6, Steps 20–30, Clip Skip 1–2 | [Link](https://civitai.com/models/1856313) |
+
+**Nova Pixels XL prompt template:**
+```
+masterpiece, best quality, (pixel art, dithering, pixelated, sprite art, 8-bit:1.2), <your prompt>, BREAK, depth of field, volumetric lighting
+```
+Negative: `modern, recent, anime, illustration, cartoon, graphic, text, painting, graphite, abstract, glitch, deformed, mutated, ugly, disfigured, lowres, bad anatomy, bad hands, (worst quality, bad quality:1.2), jpeg artifacts, signature, watermark`
+
+#### LoRAs (attach to any base checkpoint)
+
+| LoRA | Base | Trigger Word | Strength | Notes |
+|------|------|--------------|----------|-------|
+| **Pixel Art Style LoRA** | SDXL | `PIXART` | 0.7–1.0 | General pixel art, sprites and scenes |
+| **16-bit Pixel Art SDXL LoRA** | SDXL | `p1x3l16` | 0.85 | Retro SNES-era, clean dithering |
+| **Pixel Art Style (Skormino)** | Illustrious | `pixpix, 8-bit, pixel_art` | 0.7–1.0 | Place triggers at prompt start |
+| **16BitVideoGameGraphics** | SD1.5/SDXL | `16BITGAME` | 0.8 | RPG, platformer, fighting game layouts |
+
+#### Prompting Tips for Pixel Art
+
+1. **Lead with the trigger word** — Place `pixel art`, `PIXART`, or the model-specific trigger at the **start** of your prompt
+2. **Specify bit depth** — Use `16-bit`, `8-bit`, or `32-bit` to control fidelity
+3. **Avoid artist tags** — Artist names (e.g. `by Greg Rutkowski`) cause smoothing that kills pixels
+4. **Use restrictive constraints** — `chunky pixels, limited palette, dark outline clusters, readable silhouette`
+5. **Lock the palette** — 16 colors (`SWEETIE-16`, `PICO-8`) or 32 colors work best for retro sprites
+6. **Generate at native res** — SD1.5 at 512×512, SDXL at 1024×1024, then pixel-snap down
+7. **Fix your seed** — Use the same seed across all poses to maintain character consistency
 
 ## Installation
 
@@ -167,7 +200,7 @@ pytest tests/ -v
 
 ### Test Coverage
 
-175 tests across 14 test files covering:
+199 tests across 14 test files covering:
 
 | Module | What's Tested |
 |--------|---------------|
@@ -224,7 +257,7 @@ pixel-art-studio/
 │       ├── settings_dialog.py   # Backend connection settings
 │       ├── palette.py           # Dark theme colors + stylesheet
 │       └── error_handler.py     # Error/warning message boxes
-├── tests/                       # 175 tests
+├── tests/                       # 199 tests
 ├── install.bat                  # Windows installer
 ├── run.bat                      # Windows launcher
 ├── pyproject.toml               # Project metadata

@@ -137,6 +137,39 @@ class TestWebUITxt2Img:
             assert "<lora:my_lora:0.8>" in call_payload["prompt"]
 
     @pytest.mark.asyncio
+    async def test_txt2img_with_sampler(self, client: WebUIClient) -> None:
+        await client.connect("http://127.0.0.1:7860")
+        img = Image.new("RGBA", (64, 64), (255, 0, 0, 255))
+        b64 = BackEnd.image_to_base64(img)
+        with patch.object(client._client, "post", new_callable=AsyncMock) as mock_post:
+            mock_post.return_value = _mock_response(200, {"images": [b64]})
+            await client.txt2img(prompt="test", sampler_name="dpmpp_2m")
+            call_payload = mock_post.call_args[1]["json"]
+            assert call_payload["sampler_name"] == "dpmpp_2m"
+
+    @pytest.mark.asyncio
+    async def test_txt2img_with_clip_skip(self, client: WebUIClient) -> None:
+        await client.connect("http://127.0.0.1:7860")
+        img = Image.new("RGBA", (64, 64), (255, 0, 0, 255))
+        b64 = BackEnd.image_to_base64(img)
+        with patch.object(client._client, "post", new_callable=AsyncMock) as mock_post:
+            mock_post.return_value = _mock_response(200, {"images": [b64]})
+            await client.txt2img(prompt="test", clip_skip=3)
+            call_payload = mock_post.call_args[1]["json"]
+            assert call_payload["override_settings"]["CLIP_stop_at_last_layers"] == 3
+
+    @pytest.mark.asyncio
+    async def test_txt2img_no_clip_skip_when_1(self, client: WebUIClient) -> None:
+        await client.connect("http://127.0.0.1:7860")
+        img = Image.new("RGBA", (64, 64), (255, 0, 0, 255))
+        b64 = BackEnd.image_to_base64(img)
+        with patch.object(client._client, "post", new_callable=AsyncMock) as mock_post:
+            mock_post.return_value = _mock_response(200, {"images": [b64]})
+            await client.txt2img(prompt="test", clip_skip=1)
+            call_payload = mock_post.call_args[1]["json"]
+            assert "override_settings" not in call_payload
+
+    @pytest.mark.asyncio
     async def test_txt2img_connection_error(self, client: WebUIClient) -> None:
         await client.connect("http://127.0.0.1:7860")
         with patch.object(client._client, "post", new_callable=AsyncMock) as mock_post:
@@ -149,11 +182,34 @@ class TestWebUITxt2Img:
         await client.connect("http://127.0.0.1:7860")
         img = Image.new("RGBA", (64, 64), (255, 0, 0, 255))
         b64 = BackEnd.image_to_base64(img)
-        with patch.object(client._client, "post", new_callable=AsyncMock) as mock_post:
+        with patch.object(client._client, "post", new_callable=AsyncMock) as mock_post, \
+             patch.object(client._client, "get", new_callable=AsyncMock) as mock_get:
             mock_post.return_value = _mock_response(200, {"images": [b64]})
+            # GET /sdapi/v1/options returns the current checkpoint (for verification)
+            mock_get.return_value = _mock_response(200, {"sd_model_checkpoint": "new_model.safetensors"})
             await client.txt2img(prompt="test", checkpoint="new_model.safetensors")
-            # switch_checkpoint calls post to /sdapi/v1/options, then txt2img
+            # switch_checkpoint calls post (options) + get (verify), then txt2img
             assert mock_post.call_count >= 2
+
+    @pytest.mark.asyncio
+    async def test_switch_checkpoint_verifies(self, client: WebUIClient) -> None:
+        await client.connect("http://127.0.0.1:7860")
+        with patch.object(client._client, "post", new_callable=AsyncMock) as mock_post, \
+             patch.object(client._client, "get", new_callable=AsyncMock) as mock_get:
+            mock_post.return_value = _mock_response(200)
+            mock_get.return_value = _mock_response(200, {"sd_model_checkpoint": "wrong_model.safetensors"})
+            with pytest.raises(BackendError, match="Checkpoint switch failed"):
+                await client.switch_checkpoint("new_model.safetensors")
+
+    @pytest.mark.asyncio
+    async def test_switch_checkpoint_success(self, client: WebUIClient) -> None:
+        await client.connect("http://127.0.0.1:7860")
+        with patch.object(client._client, "post", new_callable=AsyncMock) as mock_post, \
+             patch.object(client._client, "get", new_callable=AsyncMock) as mock_get:
+            mock_post.return_value = _mock_response(200)
+            mock_get.return_value = _mock_response(200, {"sd_model_checkpoint": "my_model.safetensors"})
+            # Should not raise
+            await client.switch_checkpoint("my_model.safetensors")
 
 
 class TestWebUIImg2Img:
@@ -170,3 +226,27 @@ class TestWebUIImg2Img:
             call_payload = mock_post.call_args[1]["json"]
             assert "init_images" in call_payload
             assert call_payload["denoising_strength"] == 0.75
+
+    @pytest.mark.asyncio
+    async def test_img2img_with_sampler(self, client: WebUIClient) -> None:
+        await client.connect("http://127.0.0.1:7860")
+        input_img = Image.new("RGBA", (64, 64), (255, 0, 0, 255))
+        output_img = Image.new("RGBA", (64, 64), (0, 255, 0, 255))
+        b64 = BackEnd.image_to_base64(output_img)
+        with patch.object(client._client, "post", new_callable=AsyncMock) as mock_post:
+            mock_post.return_value = _mock_response(200, {"images": [b64]})
+            await client.img2img(prompt="test", image=input_img, sampler_name="dpmpp_sde")
+            call_payload = mock_post.call_args[1]["json"]
+            assert call_payload["sampler_name"] == "dpmpp_sde"
+
+    @pytest.mark.asyncio
+    async def test_img2img_with_clip_skip(self, client: WebUIClient) -> None:
+        await client.connect("http://127.0.0.1:7860")
+        input_img = Image.new("RGBA", (64, 64), (255, 0, 0, 255))
+        output_img = Image.new("RGBA", (64, 64), (0, 255, 0, 255))
+        b64 = BackEnd.image_to_base64(output_img)
+        with patch.object(client._client, "post", new_callable=AsyncMock) as mock_post:
+            mock_post.return_value = _mock_response(200, {"images": [b64]})
+            await client.img2img(prompt="test", image=input_img, clip_skip=2)
+            call_payload = mock_post.call_args[1]["json"]
+            assert call_payload["override_settings"]["CLIP_stop_at_last_layers"] == 2

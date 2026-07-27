@@ -119,7 +119,27 @@ class WebUIClient(BackEnd):
             return []
 
     async def switch_checkpoint(self, name: str) -> None:
-        await self._client.post("/sdapi/v1/options", json={"sd_model_checkpoint": name})
+        try:
+            r = await self._client.post("/sdapi/v1/options", json={"sd_model_checkpoint": name})
+            r.raise_for_status()
+        except httpx.HTTPStatusError as e:
+            raise BackendError(
+                f"Failed to switch checkpoint: {e.response.status_code} {e.response.text}",
+                status_code=e.response.status_code,
+            ) from e
+
+        # Verify the switch actually took effect (WebUI sometimes returns 200 on error)
+        try:
+            r = await self._client.get("/sdapi/v1/options", timeout=10.0)
+            r.raise_for_status()
+            current = r.json().get("sd_model_checkpoint", "")
+            if current != name:
+                raise BackendError(
+                    f"Checkpoint switch failed: requested '{name}' but WebUI loaded '{current}'. "
+                    f"Check that '{name}' is installed in the Stable-diffusion models folder."
+                )
+        except httpx.ConnectError as e:
+            raise BackendConnectionError(f"Cannot verify checkpoint switch: {e}") from e
 
     async def txt2img(
         self,
@@ -134,6 +154,8 @@ class WebUIClient(BackEnd):
         batch_size: int = 1,
         loras: list[tuple[str, float]] | None = None,
         controlnet: dict[str, Any] | None = None,
+        sampler_name: str = "euler",
+        clip_skip: int = 1,
     ) -> ImageResult:
         if checkpoint:
             await self.switch_checkpoint(checkpoint)
@@ -152,7 +174,11 @@ class WebUIClient(BackEnd):
             "cfg_scale": cfg_scale,
             "seed": seed,
             "batch_size": batch_size,
+            "sampler_name": sampler_name,
         }
+
+        if clip_skip > 1:
+            payload["override_settings"] = {"CLIP_stop_at_last_layers": clip_skip}
 
         if controlnet:
             payload["alwayson_scripts"] = {
@@ -188,6 +214,7 @@ class WebUIClient(BackEnd):
         prompt: str,
         image: Image.Image,
         negative_prompt: str = "",
+        checkpoint: str | None = None,
         strength: float = 0.75,
         width: int = 1024,
         height: int = 1024,
@@ -195,7 +222,12 @@ class WebUIClient(BackEnd):
         cfg_scale: float = 7.0,
         seed: int = -1,
         loras: list[tuple[str, float]] | None = None,
+        sampler_name: str = "euler",
+        clip_skip: int = 1,
     ) -> ImageResult:
+        if checkpoint:
+            await self.switch_checkpoint(checkpoint)
+
         full_prompt = prompt
         if loras:
             lora_tags = " ".join(f"<lora:{name}:{weight}>" for name, weight in loras)
@@ -211,7 +243,11 @@ class WebUIClient(BackEnd):
             "steps": steps,
             "cfg_scale": cfg_scale,
             "seed": seed,
+            "sampler_name": sampler_name,
         }
+
+        if clip_skip > 1:
+            payload["override_settings"] = {"CLIP_stop_at_last_layers": clip_skip}
 
         try:
             r = await self._client.post("/sdapi/v1/img2img", json=payload)

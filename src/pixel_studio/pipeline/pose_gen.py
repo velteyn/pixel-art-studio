@@ -98,7 +98,8 @@ POSE_PRESETS = {
 NEGATIVE_PROMPT = (
     "photorealistic, 3d render, smooth gradients, soft edges, anti-aliasing, "
     "detailed texture, complex background, shadow, multiple characters, "
-    "cropped, blurry, noisy, frame bleeding"
+    "two characters, group, crowd, companion, pet, "
+    "cropped, blurry, noisy, frame bleeding, extra limbs, extra heads"
 )
 
 
@@ -110,6 +111,11 @@ async def generate_pose_boards(
     checkpoint: str | None = None,
     loras: list[tuple[str, float]] | None = None,
     seed: int = -1,
+    strength: float = 0.70,
+    steps: int = 30,
+    cfg_scale: float = 7.0,
+    sampler: str = "euler",
+    clip_skip: int = 1,
     canvas_w: int = 2048,
     canvas_h: int = 1536,
 ) -> dict[str, Image.Image]:
@@ -159,13 +165,15 @@ async def generate_pose_boards(
             prompt=prompt,
             image=anchor_image,
             negative_prompt=NEGATIVE_PROMPT,
-            strength=0.7,
+            strength=strength,
             width=canvas_w,
             height=canvas_h,
-            steps=30,
-            cfg_scale=7.0,
+            steps=steps,
+            cfg_scale=cfg_scale,
             seed=seed,
             loras=loras,
+            sampler_name=sampler,
+            clip_skip=clip_skip,
         )
 
         if result.images:
