@@ -250,3 +250,85 @@ class TestWebUIImg2Img:
             await client.img2img(prompt="test", image=input_img, clip_skip=2)
             call_payload = mock_post.call_args[1]["json"]
             assert call_payload["override_settings"]["CLIP_stop_at_last_layers"] == 2
+
+
+class TestWebUIControlNet:
+    @pytest.mark.asyncio
+    async def test_txt2img_single_controlnet_unit(self, client: WebUIClient) -> None:
+        await client.connect("http://127.0.0.1:7860")
+        img = Image.new("RGBA", (64, 64), (255, 0, 0, 255))
+        b64 = BackEnd.image_to_base64(img)
+        units = [{"module": "openpose_full", "model": "control_v11p_sd15_openpose.pth", "weight": 1.0, "input_image": b64}]
+        with patch.object(client._client, "post", new_callable=AsyncMock) as mock_post:
+            mock_post.return_value = _mock_response(200, {"images": [b64]})
+            await client.txt2img(prompt="test", controlnet=units)
+            call_payload = mock_post.call_args[1]["json"]
+            assert "alwayson_scripts" in call_payload
+            assert call_payload["alwayson_scripts"]["controlnet"]["args"] == units
+
+    @pytest.mark.asyncio
+    async def test_txt2img_multiple_controlnet_units(self, client: WebUIClient) -> None:
+        await client.connect("http://127.0.0.1:7860")
+        img = Image.new("RGBA", (64, 64), (255, 0, 0, 255))
+        b64 = BackEnd.image_to_base64(img)
+        units = [
+            {"module": "openpose_full", "model": "control_v11p_sd15_openpose.pth", "weight": 1.0, "input_image": b64},
+            {"module": "depth_midas", "model": "control_v11f1p_sd15_depth.pth", "weight": 0.4, "input_image": b64},
+            {"module": "reference_adain+attn", "model": "None", "weight": 0.8, "input_image": b64},
+        ]
+        with patch.object(client._client, "post", new_callable=AsyncMock) as mock_post:
+            mock_post.return_value = _mock_response(200, {"images": [b64]})
+            await client.txt2img(prompt="test", controlnet=units)
+            call_payload = mock_post.call_args[1]["json"]
+            assert len(call_payload["alwayson_scripts"]["controlnet"]["args"]) == 3
+
+    @pytest.mark.asyncio
+    async def test_txt2img_no_controlnet(self, client: WebUIClient) -> None:
+        await client.connect("http://127.0.0.1:7860")
+        img = Image.new("RGBA", (64, 64), (255, 0, 0, 255))
+        b64 = BackEnd.image_to_base64(img)
+        with patch.object(client._client, "post", new_callable=AsyncMock) as mock_post:
+            mock_post.return_value = _mock_response(200, {"images": [b64]})
+            await client.txt2img(prompt="test", controlnet=None)
+            call_payload = mock_post.call_args[1]["json"]
+            assert "alwayson_scripts" not in call_payload
+
+    @pytest.mark.asyncio
+    async def test_img2img_single_controlnet_unit(self, client: WebUIClient) -> None:
+        await client.connect("http://127.0.0.1:7860")
+        input_img = Image.new("RGBA", (64, 64), (255, 0, 0, 255))
+        b64_out = BackEnd.image_to_base64(input_img)
+        units = [{"module": "depth_midas", "model": "control_v11f1p_sd15_depth.pth", "weight": 0.5, "input_image": b64_out}]
+        with patch.object(client._client, "post", new_callable=AsyncMock) as mock_post:
+            mock_post.return_value = _mock_response(200, {"images": [b64_out]})
+            await client.img2img(prompt="test", image=input_img, controlnet=units)
+            call_payload = mock_post.call_args[1]["json"]
+            assert "alwayson_scripts" in call_payload
+            assert call_payload["alwayson_scripts"]["controlnet"]["args"] == units
+
+    @pytest.mark.asyncio
+    async def test_img2img_multiple_controlnet_units(self, client: WebUIClient) -> None:
+        await client.connect("http://127.0.0.1:7860")
+        input_img = Image.new("RGBA", (64, 64), (255, 0, 0, 255))
+        b64_out = BackEnd.image_to_base64(input_img)
+        units = [
+            {"module": "openpose_full", "model": "control_v11p_sd15_openpose.pth", "weight": 1.0, "input_image": b64_out},
+            {"module": "depth_midas", "model": "control_v11f1p_sd15_depth.pth", "weight": 0.4, "input_image": b64_out},
+            {"module": "reference_adain+attn", "model": "None", "weight": 0.8, "input_image": b64_out},
+        ]
+        with patch.object(client._client, "post", new_callable=AsyncMock) as mock_post:
+            mock_post.return_value = _mock_response(200, {"images": [b64_out]})
+            await client.img2img(prompt="test", image=input_img, controlnet=units)
+            call_payload = mock_post.call_args[1]["json"]
+            assert len(call_payload["alwayson_scripts"]["controlnet"]["args"]) == 3
+
+    @pytest.mark.asyncio
+    async def test_img2img_no_controlnet(self, client: WebUIClient) -> None:
+        await client.connect("http://127.0.0.1:7860")
+        input_img = Image.new("RGBA", (64, 64), (255, 0, 0, 255))
+        b64_out = BackEnd.image_to_base64(input_img)
+        with patch.object(client._client, "post", new_callable=AsyncMock) as mock_post:
+            mock_post.return_value = _mock_response(200, {"images": [b64_out]})
+            await client.img2img(prompt="test", image=input_img, controlnet=None)
+            call_payload = mock_post.call_args[1]["json"]
+            assert "alwayson_scripts" not in call_payload

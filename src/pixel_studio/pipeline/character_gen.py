@@ -12,7 +12,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 SOUTH_ANCHOR_PROMPT = """\
-Intended use: create a lower-fidelity production sprite anchor for a top-down 2D game.
+1person, solo, intended use: create a lower-fidelity production sprite anchor for a top-down 2D game.
 
 Create EXACTLY ONE full-body south-facing / front-facing character anchor on a 1024x1024 square canvas. SOLO character only. No other figures, no companions, no crowd, no background characters.
 
@@ -61,6 +61,7 @@ NEGATIVE_PROMPT = (
     "photorealistic, 3d render, smooth gradients, soft edges, anti-aliasing, "
     "detailed texture, high resolution, complex background, shadow, "
     "multiple characters, two characters, group, crowd, companion, pet, "
+    "twins, duplicates, double, cloned, mirror, reflection, "
     "cropped, blurry, noisy, extra limbs, extra heads, "
     "split image, collage, grid of characters, turnarounds, "
     "multiple poses, sprite sheet, side by side"
@@ -77,7 +78,7 @@ async def generate_anchor(
     width: int = 1024,
     height: int = 1024,
     steps: int = 30,
-    cfg_scale: float = 7.0,
+    cfg_scale: float = 9.0,
     sampler: str = "euler",
     clip_skip: int = 1,
 ) -> Image.Image:

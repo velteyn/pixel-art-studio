@@ -1,18 +1,43 @@
 # Pixel Art Studio
 
-AI-powered pixel art character generator and animator for 2D games. Generate a character description, and the tool produces game-ready sprite sheets with standard animation poses — all running locally against your own Stable Diffusion backend.
+AI-powered pixel art character generator and animator for 2D games. Generate a character description, and the tool produces game-ready sprite sheets with standard animation poses — all running locally via Stable Diffusion with **triple-ControlNet conditioning** for consistent, identity-preserved results.
 
 ## What It Does
 
 Pixel Art Studio connects to a running **AUTOMATIC1111 WebUI** or **ComfyUI** instance and automates the full sprite creation pipeline:
 
-1. **Character Creator** — Type a description (e.g. "a knight in silver armor with a blue cape"), generate a front-facing anchor sprite, pixel-snap it to fix AI artifacts, then generate north/east/west directional variants.
+1. **Character Creator** — Type a description (e.g. "a knight in silver armor with a blue cape"), generate a front-facing anchor sprite, pixel-snap it to fix AI artifacts, then generate north/east/west directional variants using **Reference ControlNet** for identity consistency.
 
-2. **Animation Studio** — Select animation actions (idle, walk, run, attack, hurt, jump, death, shoot, slash), generate pose boards for each, extract individual frames via chroma-key masking, pixel-snap every frame, and align them using foot-baseline anchoring.
+2. **Animation Studio** — Select animation actions (idle, walk, run, attack, hurt, jump, death, shoot, slash), generate pose boards using **triple-ControlNet** (OpenPose + Depth + Reference), extract individual frames via chroma-key masking, pixel-snap every frame, and align them using foot-baseline anchoring.
 
 3. **Sprite Sheet Builder** — Pack aligned frames into a spritesheet grid, export a `manifest.json` for game engine integration, and generate a GIF preview.
 
 All processing runs **100% locally** — no cloud APIs, no data leaves your machine.
+
+### Triple-ControlNet Pipeline
+
+Every generation step uses up to 3 ControlNet units for maximum consistency:
+
+| ControlNet | Model | Default Weight | Purpose |
+|------------|-------|----------------|---------|
+| OpenPose | `control_v11p_sd15_openpose` | 1.0 | Structural pose guidance |
+| Depth | `control_v11f1p_sd15_depth` | 0.4 | Depth/3D consistency |
+| Reference | `reference_adain+attn` (model-free) | 0.8 | Identity preservation from anchor |
+
+Frame 1 uses OpenPose + Depth only. Frames 2+ add Reference ControlNet using frame 1 as the identity source.
+
+### Mixel Fix Pipeline
+
+AI-generated images often contain "mixels" (fake thick/blurry pixels). Pixel Art Studio fixes this with a two-stage approach:
+
+1. **Local pixel snap** — K-means palette quantization + edge gradient grid recovery (runs offline, no backend needed)
+2. **sd-webui-pixelart extension** — Optional post-processing via the WebUI pixel art extension (Floyd-Steinberg dithering, palette quantization, pixel-perfect mode)
+
+Palette quantization is mandatory on all outputs. Dithering is configurable.
+
+### Pose Asset Library
+
+Pre-sliced OpenPose and Depth sprite sheets can be imported from [anim_workshop](../anim_workshop/) or generated manually. The asset library tracks frame availability per action and generates placeholders for missing frames.
 
 ### Animation Presets
 
@@ -36,6 +61,25 @@ All processing runs **100% locally** — no cloud APIs, no data leaves your mach
 - **Backend:** One of:
   - [AUTOMATIC1111 Stable Diffusion WebUI](https://github.com/AUTOMATIC1111/stable-diffusion-webui) running on `http://127.0.0.1:7860`
   - [ComfyUI](https://github.com/comfyanonymous/ComfyUI) running on `http://127.0.0.1:8188`
+
+### Required ControlNet Models
+
+Install these in your WebUI's `models/ControlNet/` folder:
+
+| Model | File | Purpose |
+|-------|------|---------|
+| OpenPose | `control_v11p_sd15_openpose.pth` | Pose structural guidance |
+| Depth | `control_v11f1p_sd15_depth.pth` | Depth/3D consistency |
+| Reference | Built-in module | Identity preservation (no .pth needed) |
+
+### Optional: sd-webui-pixelart Extension
+
+For enhanced mixel fixing with Floyd-Steinberg dithering and palette quantization:
+
+```bash
+cd stable-diffusion-webui/extensions
+git clone https://github.com/109955/BadDream.git sd-webui-pixelart
+```
 
 ### Recommended Models
 
@@ -113,6 +157,7 @@ pip install -e .
 | httpx | Async HTTP client for SD APIs |
 | Pillow | Image processing, spritesheet export |
 | numpy | Pixel snap algorithm, frame alignment |
+| scipy | Connected component analysis for pose splitting |
 | pytest | Test runner (dev dependency) |
 | pytest-asyncio | Async test support (dev dependency) |
 
@@ -200,19 +245,23 @@ pytest tests/ -v
 
 ### Test Coverage
 
-199 tests across 14 test files covering:
+290 tests across 19 test files covering:
 
 | Module | What's Tested |
 |--------|---------------|
 | `test_config.py` | Save/load, defaults, corruption recovery |
 | `test_exceptions.py` | Exception hierarchy, inheritance |
 | `test_base.py` | BackEnd ABC, base64 roundtrip, dataclasses |
-| `test_webui_client.py` | Connect, list models, txt2img, img2img (mocked HTTP) |
+| `test_webui_client.py` | Connect, list models, txt2img, img2img, ControlNet payload (mocked HTTP) |
 | `test_comfyui_client.py` | Connect, list models, workflow building, submit+poll (mocked HTTP) |
 | `test_pixel_snap.py` | K-means quantize, edge gradient, pitch estimation, chroma |
 | `test_character_gen.py` | Prompt templates, anchor generation (mocked backend) |
-| `test_direction_gen.py` | Direction prompts, generation (mocked backend) |
-| `test_pose_gen.py` | All 9 presets, pose board generation (mocked backend) |
+| `test_direction_gen.py` | Direction prompts, generation, ControlNet Reference (mocked backend) |
+| `test_pose_gen.py` | All 9 presets, pose board generation, ControlNet triple-unit (mocked backend) |
+| `test_controlnet_engine.py` | Unit builders, reference processing, availability check (17 tests) |
+| `test_pose_asset_library.py` | Registry scanning, frame lookup, placeholder generation (18 tests) |
+| `test_mixel_fix.py` | Palette quantize, pixel snap, mixel fix pipeline (13 tests) |
+| `test_import_poses_dialog.py` | Paired file detection, anim_workshop import (7 tests) |
 | `test_frame_recovery.py` | Chroma mask, frame extraction, edge cases |
 | `test_frame_align.py` | Alignment, anchoring, clamping |
 | `test_spritesheet.py` | Packing, manifest, GIF, edge cases |
@@ -223,6 +272,7 @@ pytest tests/ -v
 
 ```bash
 pytest tests/test_pixel_snap.py -v          # Pixel snap tests only
+pytest tests/test_controlnet_engine.py -v   # ControlNet engine tests
 pytest tests/test_gui.py -v                 # GUI smoke tests
 pytest tests/ -k "test_manifest" -v         # Tests matching a name
 pytest tests/ -x --tb=short                 # Stop on first failure
@@ -243,21 +293,26 @@ pixel-art-studio/
 │   ├── pipeline/
 │   │   ├── pixel_snap.py        # K-means + edge gradient pixel snap
 │   │   ├── character_gen.py     # South anchor generation
-│   │   ├── direction_gen.py     # NSEW directional variants
-│   │   ├── pose_gen.py          # Pose board generation
+│   │   ├── direction_gen.py     # NSEW directional variants (with Reference ControlNet)
+│   │   ├── pose_gen.py          # Pose board generation (with triple-ControlNet)
+│   │   ├── controlnet_engine.py # Triple-ControlNet payload builder + reference processing
+│   │   ├── pose_asset_library.py # Pose frame registry + placeholder generation
+│   │   ├── mixel_fix.py         # Palette quantize + pixel snap + extension integration
+│   │   ├── pose_splitter.py     # Sprite sheet frame extraction (scipy connected components)
 │   │   ├── frame_recovery.py    # Chroma-key frame extraction
 │   │   ├── frame_align.py       # Foot-baseline anchoring
 │   │   └── spritesheet.py       # Sheet packing + manifest + GIF
 │   └── gui/
-│       ├── main_window.py       # Main window with 3 tabs
+│       ├── main_window.py       # Main window with 3 tabs + menu bar
 │       ├── character_panel.py   # Tab 1: Character Creator
 │       ├── animation_panel.py   # Tab 2: Animation Studio
 │       ├── spritesheet_panel.py # Tab 3: Sprite Sheet Builder
 │       ├── preview_widget.py    # Image preview canvas
 │       ├── settings_dialog.py   # Backend connection settings
+│       ├── import_poses_dialog.py # Import Poses tool (sprite sheets + anim_workshop)
 │       ├── palette.py           # Dark theme colors + stylesheet
 │       └── error_handler.py     # Error/warning message boxes
-├── tests/                       # 199 tests
+├── tests/                       # 290 tests
 ├── install.bat                  # Windows installer
 ├── run.bat                      # Windows launcher
 ├── pyproject.toml               # Project metadata
@@ -277,20 +332,25 @@ Text Description ──→ SD API (txt2img) ──→ Raw Anchor Image
                                     ┌──────────┼──────────┐
                                     │          │          │
                                  East       West       North
-                              (img2img)   (img2img)   (img2img)
+                              (img2img    (img2img    (img2img
+                              + Reference  + Reference  + Reference
+                              ControlNet)  ControlNet)  ControlNet)
 
-Snapped Anchor ──→ SD API (img2img × N) ──→ Pose Boards (2048×1536)
-                                                  │
-                                        Frame Recovery (chroma-key)
-                                                  │
-                                        Per-Frame Pixel Snap
-                                                  │
-                                        Frame Alignment (foot anchor)
-                                                  │
-                                        ┌─────────┴─────────┐
-                                        │                   │
-                                   spritesheet.png    manifest.json
-                                   (5×2 grid)        + preview.gif
+Snapped Anchor + Pose Frames ──→ SD API (txt2img × N) ──→ Generated Frames
+                                                                │
+                                          Frame 1: OpenPose + Depth ControlNet
+                                          Frames 2+: OpenPose + Depth + Reference
+                                                                │
+                                                      Frame Recovery (chroma-key)
+                                                                │
+                                                      Per-Frame Pixel Snap
+                                                                │
+                                                      Frame Alignment (foot anchor)
+                                                                │
+                                                      ┌─────────┴─────────┐
+                                                      │                   │
+                                                 spritesheet.png    manifest.json
+                                                 (5×2 grid)        + preview.gif
 ```
 
 ## Troubleshooting
@@ -302,6 +362,8 @@ Snapped Anchor ──→ SD API (img2img × N) ──→ Pose Boards (2048×1536
 | Poor sprite quality | Use a pixel art checkpoint (e.g. `aziibpixelmix_v10`) with a pixel art LoRA |
 | Frames drift in-game | Make sure pixel snap and frame alignment completed successfully |
 | "Module not found" errors | Run `pip install -e .` to reinstall in editable mode |
+| ControlNet not working | Ensure `control_v11p_sd15_openpose.pth` and `control_v11f1p_sd15_depth.pth` are in `models/ControlNet/` |
+| Mixels still visible | Enable the sd-webui-pixelart extension or increase `k_colors` in pixel snap |
 
 ## License
 

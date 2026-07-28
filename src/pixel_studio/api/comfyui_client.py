@@ -140,6 +140,7 @@ class ComfyUIClient(BackEnd):
         cfg_scale: float = 7.0,
         seed: int = -1,
         loras: list[tuple[str, float]] | None = None,
+        controlnet: list[dict[str, Any]] | None = None,
         sampler_name: str = "euler",
         clip_skip: int = 1,
     ) -> ImageResult:

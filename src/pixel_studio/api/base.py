@@ -66,7 +66,7 @@ class BackEnd(ABC):
         seed: int = -1,
         batch_size: int = 1,
         loras: list[tuple[str, float]] | None = None,
-        controlnet: dict | None = None,
+        controlnet: list[dict] | None = None,
         sampler_name: str = "euler",
         clip_skip: int = 1,
     ) -> ImageResult: ...
@@ -85,6 +85,7 @@ class BackEnd(ABC):
         cfg_scale: float = 7.0,
         seed: int = -1,
         loras: list[tuple[str, float]] | None = None,
+        controlnet: list[dict] | None = None,
         sampler_name: str = "euler",
         clip_skip: int = 1,
     ) -> ImageResult: ...

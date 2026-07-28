@@ -26,6 +26,7 @@ from PyQt6.QtWidgets import (
 
 from pixel_studio.gui.error_handler import show_error, show_warning
 from pixel_studio.gui.preview_widget import PreviewWidget
+from pixel_studio.pipeline.pose_asset_library import PoseRegistry
 from pixel_studio.pipeline.pose_gen import POSE_PRESETS
 
 log = logging.getLogger(__name__)
@@ -133,6 +134,8 @@ class AnimationPanel(QWidget):
         super().__init__(parent)
         self._backend_type: str = "sd-webui"
         self._backend_url: str = ""
+        self._controlnet_available: bool = False
+        self._pose_registry: PoseRegistry | None = None
         self._anchor_image = None
         self._output_dir = Path("output/animations")
         self._pose_boards: dict = {}
@@ -268,6 +271,10 @@ class AnimationPanel(QWidget):
     def set_backend(self, backend_type: str, backend_url: str) -> None:
         self._backend_type = backend_type
         self._backend_url = backend_url
+        self._pose_registry = PoseRegistry("poses")
+
+    def set_controlnet_available(self, available: bool) -> None:
+        self._controlnet_available = available
 
     def set_anchor(self, anchor_image) -> None:
         self._anchor_image = anchor_image
@@ -310,6 +317,18 @@ class AnimationPanel(QWidget):
 
         actions = [item.text().split(" (")[0] for item in selected]
 
+        openpose_frames = None
+        depth_frames = None
+        if self._pose_registry is not None:
+            for action in actions:
+                if self._pose_registry.has_action(action):
+                    op_frames = self._pose_registry.get_frame_paths(action, "openpose")
+                    dp_frames = self._pose_registry.get_frame_paths(action, "depth")
+                    if len(op_frames) > 0 and len(dp_frames) > 0:
+                        openpose_frames = op_frames
+                        depth_frames = dp_frames
+                        break
+
         self._set_action_buttons_enabled(False, False, False, False)
         self._status_label.setText("Generating pose boards...")
 
@@ -327,6 +346,9 @@ class AnimationPanel(QWidget):
             clip_skip=self._clip_skip_spin.value(),
             canvas_w=self._width_spin.value(),
             canvas_h=self._height_spin.value(),
+            controlnet_available=self._controlnet_available,
+            openpose_frames=openpose_frames,
+            depth_frames=depth_frames,
         )
         worker.finished.connect(self._on_boards_generated)
         worker.error.connect(self._on_error)

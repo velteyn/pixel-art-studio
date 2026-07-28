@@ -81,3 +81,35 @@ class TestGenerateDirections:
         for call in mock_backend.img2img.call_args_list:
             assert call[1]["sampler_name"] == "ddim"
             assert call[1]["clip_skip"] == 3
+
+    @pytest.mark.asyncio
+    async def test_no_controlnet_when_disabled(self, mock_backend, sample_image_256x256, tmp_path) -> None:
+        await generate_directions(
+            mock_backend, sample_image_256x256, tmp_path,
+            controlnet_available=False,
+        )
+        for call in mock_backend.img2img.call_args_list:
+            assert "controlnet" not in call[1]
+
+    @pytest.mark.asyncio
+    async def test_controlnet_when_enabled(self, mock_backend, sample_image_256x256, tmp_path) -> None:
+        await generate_directions(
+            mock_backend, sample_image_256x256, tmp_path,
+            controlnet_available=True, weight_reference=0.8,
+        )
+        for call in mock_backend.img2img.call_args_list:
+            assert "controlnet" in call[1]
+            units = call[1]["controlnet"]
+            assert len(units) == 1
+            assert units[0]["module"] == "reference_adain+attn"
+            assert units[0]["model"] == "None"
+            assert units[0]["weight"] == 0.8
+
+    @pytest.mark.asyncio
+    async def test_controlnet_zero_weight_disables(self, mock_backend, sample_image_256x256, tmp_path) -> None:
+        await generate_directions(
+            mock_backend, sample_image_256x256, tmp_path,
+            controlnet_available=True, weight_reference=0.0,
+        )
+        for call in mock_backend.img2img.call_args_list:
+            assert "controlnet" not in call[1]

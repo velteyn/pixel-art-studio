@@ -153,7 +153,7 @@ class WebUIClient(BackEnd):
         seed: int = -1,
         batch_size: int = 1,
         loras: list[tuple[str, float]] | None = None,
-        controlnet: dict[str, Any] | None = None,
+        controlnet: list[dict[str, Any]] | None = None,
         sampler_name: str = "euler",
         clip_skip: int = 1,
     ) -> ImageResult:
@@ -183,7 +183,7 @@ class WebUIClient(BackEnd):
         if controlnet:
             payload["alwayson_scripts"] = {
                 "controlnet": {
-                    "args": [controlnet]
+                    "args": controlnet
                 }
             }
 
@@ -222,6 +222,7 @@ class WebUIClient(BackEnd):
         cfg_scale: float = 7.0,
         seed: int = -1,
         loras: list[tuple[str, float]] | None = None,
+        controlnet: list[dict[str, Any]] | None = None,
         sampler_name: str = "euler",
         clip_skip: int = 1,
     ) -> ImageResult:
@@ -248,6 +249,13 @@ class WebUIClient(BackEnd):
 
         if clip_skip > 1:
             payload["override_settings"] = {"CLIP_stop_at_last_layers": clip_skip}
+
+        if controlnet:
+            payload["alwayson_scripts"] = {
+                "controlnet": {
+                    "args": controlnet
+                }
+            }
 
         try:
             r = await self._client.post("/sdapi/v1/img2img", json=payload)

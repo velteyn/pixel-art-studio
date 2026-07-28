@@ -4,11 +4,13 @@ import logging
 import threading
 from pathlib import Path
 
+from PIL import Image
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtGui import QImage
 from PyQt6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
+    QFileDialog,
     QFormLayout,
     QGridLayout,
     QGroupBox,
@@ -122,6 +124,7 @@ class CharacterPanel(QWidget):
         super().__init__(parent)
         self._backend_type: str = "sd-webui"
         self._backend_url: str = ""
+        self._controlnet_available: bool = False
         self._output_dir = Path("output/characters")
         self._anchor_image = None
         self._workers: list[GenerateWorker] = []
@@ -237,6 +240,10 @@ class CharacterPanel(QWidget):
         layout.addWidget(params_group)
 
         btn_layout = QHBoxLayout()
+        self._upload_btn = QPushButton("Upload Image")
+        self._upload_btn.clicked.connect(self._on_upload_image)
+        btn_layout.addWidget(self._upload_btn)
+
         self._generate_btn = QPushButton("Generate Anchor")
         self._generate_btn.clicked.connect(self._on_generate)
         btn_layout.addWidget(self._generate_btn)
@@ -293,6 +300,31 @@ class CharacterPanel(QWidget):
     def set_backend(self, backend_type: str, backend_url: str) -> None:
         self._backend_type = backend_type
         self._backend_url = backend_url
+
+    def set_controlnet_available(self, available: bool) -> None:
+        self._controlnet_available = available
+
+    def _on_upload_image(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Upload Character Image", "",
+            "Images (*.png *.jpg *.jpeg *.bmp *.tiff *.webp);;All Files (*)",
+        )
+        if not path:
+            return
+
+        image = Image.open(path).convert("RGBA")
+        self._anchor_image = image
+
+        output_path = self._output_dir / "uploaded-anchor.png"
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        image.save(output_path)
+
+        qimg = QImage(image.tobytes("raw", "RGBA"), image.width, image.height, QImage.Format.Format_RGBA8888)
+        self._raw_preview.set_image(qimg)
+
+        self._snap_btn.setEnabled(True)
+        self._generate_dirs_btn.setEnabled(False)
+        self._status_label.setText(f"Loaded image: {path}")
 
     def _track_worker(self, worker: GenerateWorker) -> None:
         log.debug("[CharacterPanel._track_worker] tracking QThread id=%s  (total=%d)",
@@ -441,6 +473,7 @@ class CharacterPanel(QWidget):
             cfg_scale=float(self._cfg_spin.value()),
             sampler=self._sampler_combo.currentText(),
             clip_skip=self._clip_skip_spin.value(),
+            controlnet_available=self._controlnet_available,
         )
         worker.finished.connect(self._on_directions_generated)
         worker.error.connect(self._on_error)

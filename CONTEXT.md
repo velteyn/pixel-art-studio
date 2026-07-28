@@ -2,7 +2,7 @@
 
 ## Project Goal
 
-Create a GUI-based Python application that generates pixel art game characters and animates them with standard poses (run, walk, die, shoot, get hit, slash, jump) using AI, with all processing running locally via Stable Diffusion WebUI or ComfyUI REST APIs.
+Create a GUI-based Python application that generates pixel art game characters and animates them with standard poses (run, walk, die, shoot, get hit, slash, jump) using AI, with all processing running locally via Stable Diffusion WebUI or ComfyUI REST APIs, using **triple-ControlNet conditioning** for identity-consistent results.
 
 ---
 
@@ -43,6 +43,17 @@ Found in `G:\Projects\SDiffusion\ai-pixel-snapped-game-sprites-main/` — a comp
 - **Frame bleeding** — naive grid crops chop sprite parts that crossed cell boundaries
 - **Frame drift** — character bobs/slides in-game because feet aren't anchored
 
+### Fourth Discovery: anim_workshop Triple-ControlNet Pipeline
+
+Found in `G:\Projects\SDiffusion\anim_workshop/` — a separate Gradio app that uses:
+
+- **3 ControlNet units** per frame: OpenPose (weight 1.0), Depth (weight 0.4), Reference (weight 0.8)
+- Frame 1 = OpenPose + Depth only (no Reference)
+- Frames 2+ = OpenPose + Depth + Reference (Reference = frame 1)
+- `reference_adain+attn` module (model-free, built into sd-webui-controlnet)
+- Pre-sliced OpenPose/Depth sprite sheets in `poses/ControlnetReferences/`
+- Pixel-perfect mode for automatic preprocessor resolution
+
 ---
 
 ## Existing Tools in G:\Projects\SDiffusion
@@ -52,7 +63,8 @@ Found in `G:\Projects\SDiffusion\ai-pixel-snapped-game-sprites-main/` — a comp
 | `ComfyUI/` | ComfyUI with `extra_model_paths.yaml` pointing to webui models | Configured |
 | `ComfyUI_windows_portable_nvidia/` | Portable ComfyUI (no model sharing configured) | Not linked |
 | `ComfyDesktop/` | ComfyUI Desktop app | Installed |
-| `stable-diffusion-webui/` | A1111 WebUI with models | Active |
+| `stable-diffusion-webui/` | A1111 WebUI with models + ControlNet + pixelart extension | Active |
+| `anim_workshop/` | Gradio app with triple-ControlNet sprite pipeline | Separate project |
 | `ai-pixel-snapped-game-sprites-main/` | Reference project + prompts | Reference only |
 | `video-transcripts/` | Video transcript research | Reference only |
 
@@ -60,9 +72,10 @@ Found in `G:\Projects\SDiffusion\ai-pixel-snapped-game-sprites-main/` — a comp
 
 - **Checkpoints:** `aziibpixelmix_v10.safetensors` (pixel art SD1.5), `Juggernaut_X_RunDiffusion.safetensors`, others
 - **LoRAs:** `pixel-art-xl-v1.1.safetensors`, `add-detail-xl.safetensors`, others
-- **ControlNet:** `control_v11p_sd15_openpose.pth`, `control_v11f1p_sd15_depth.pth`, canny, lineart
+- **ControlNet:** `control_v11p_sd15_openpose.pth`, `control_v11f1p_sd15_depth.pth`, canny, lineart, scribble, softedge, lineart_anime, mlscd, normalbae
 - **VAE:** available via webui
 - **Upscalers:** ESRGAN, RealESRGAN, SwinIR
+- **Extensions:** `sd-webui-pixelart` (Floyd-Steinberg dithering, palette quantization), `sd-webui-controlnet` (pixel_perfect mode)
 
 ### Model Sharing (ComfyUI → WebUI)
 
@@ -77,12 +90,12 @@ a1111:
      embeddings: embeddings
 ```
 
-### HY-Motion Models (3D pipeline, separate download required)
+### anim_workshop Pose Assets
 
-- `HY-Motion-1.0/latest.ckpt` or `HY-Motion-1.0-Lite/latest.ckpt` → `ComfyUI/models/hymotion/`
-- `clip-vit-large-patch14.safetensors` → `ComfyUI/models/text_encoders/`
-- `Qwen3-8B-Q8_0.gguf` → `ComfyUI/models/text_encoders/`
-- These are unique to the 3D animation workflow and cannot be shared from webui.
+Located in `G:\Projects\SDiffusion\anim_workshop\poses\`:
+- `ControlnetReferences/MovementSprites/` — 14 files: idle, run, walk, jump, roll × OpenPose + Depth
+- `ControlnetReferences/combatSpriteMaps/` — 10 files: punch, kick, hit, drinking, fullcombat × OpenPose + Depth
+- `_sliced/` — 17 dirs with sliced run frames (6 OpenPose + 6 depth each)
 
 ---
 
@@ -101,6 +114,7 @@ a1111:
 | `GET /controlnet/model_list` | List ControlNet models |
 | `GET /controlnet/module_list` | List ControlNet preprocessors |
 
+**ControlNet payload:** `alwayson_scripts.controlnet.args` is a list of unit dicts.
 **LoRA loading:** Via prompt syntax `<lora:name:weight>` — no separate API call needed.
 
 ### ComfyUI REST API (alternative backend)
@@ -134,13 +148,77 @@ Fixes AI-generated "mixels" (fake pixels) by recovering the underlying native pi
 | ComfyUI node: `ComfyUI-SpriteFusion-PixelSnapper` | Available but adds dependency |
 | **Pure Python implementation** | ✅ Implemented in `pixel_snap.py` |
 
-### Prompt templates (from ai-pixel-snapped)
-8 prompt templates covering the full pipeline, stored in `ai-pixel-snapped-game-sprites-main/prompts/`. Key constraints:
-- Always generate at 1024×1024 (large enough for pixel snap to work)
-- Always use `#00FF00` chroma green background
-- Use restrictive prompts (8-12 colors, chunky, low fidelity) — not detail-heavy
-- Pass SNAPPED anchor downstream, never raw generated images
-- Never grid-crop pose boards — use foreground component recovery instead
+---
+
+## ControlNet Engine (NEW)
+
+### Triple-ControlNet Unit Builders
+
+`pipeline/controlnet_engine.py` provides payload builders for 3 ControlNet unit types:
+
+| Function | Module | Model | Default Weight |
+|----------|--------|-------|----------------|
+| `build_openpose_unit()` | `none` | `control_v11p_sd15_openpose` | 1.0 |
+| `build_depth_unit()` | `none` | `control_v11f1p_sd15_depth` | 0.4 |
+| `build_reference_unit()` | `reference_adain+attn` | `None` | 0.8 |
+
+### Reference Image Processing
+
+`process_reference_image()` ports anim_workshop's reference processing:
+1. Remove background (border-color sampling)
+2. Crop to bounding box
+3. Scale to fit 480px
+4. Center-paste onto 512×512 canvas (gray background)
+5. Encode to base64
+
+### Availability Check
+
+`check_controlnet_availability()` queries the backend for installed ControlNet models and verifies required models are present.
+
+---
+
+## Pose Asset Library (NEW)
+
+### Structure
+
+```
+poses/
+├── <action>/
+│   ├── openpose/
+│   │   ├── frame_0001.png
+│   │   ├── frame_0002.png
+│   │   └── ...
+│   └── depth/
+│       ├── frame_0001.png
+│       ├── frame_0002.png
+│       └── ...
+```
+
+### PoseRegistry Class
+
+`pipeline/pose_asset_library.py` provides:
+- `get_available_actions()` → list of `ActionAvailability(action, openpose_count, depth_count)`
+- `get_frame_paths(action, frame_type)` → sorted list of Path
+- `get_frame_count(action, frame_type)` → int
+- `has_action(action)` → bool
+- `generate_placeholder(action, frame_index)` → 512×512 RGBA with text label
+
+---
+
+## Mixel Fix Pipeline (NEW)
+
+### Two-Stage Approach
+
+1. **Local pixel snap** (`pixel_snap.py`) — K-means + edge gradient, runs offline
+2. **sd-webui-pixelart extension** — Optional, requires WebUI backend
+
+### `mixel_fix.py` Functions
+
+- `quantize_palette(image, num_colors, dither)` — Palette quantization with optional Floyd-Steinberg
+- `pixel_snap_simple(image, grid_size)` — Simple nearest-neighbor grid snap
+- `apply_mixel_fix(image, num_colors, dither, pixel_snap, grid_size)` — Combined pipeline
+- `apply_pixelart_extension(image_b64, backend_url, ...)` — Calls WebUI pixelart extension
+- `detect_pixelart_extension(backend_url)` — Checks if extension is installed
 
 ---
 
@@ -153,7 +231,7 @@ Fixes AI-generated "mixels" (fake pixels) by recovering the underlying native pi
 - Python 3.14 (`C:\PYTHON314`)
 - PyQt6 (GUI)
 - httpx (REST API client)
-- Pillow + numpy (image processing, pixel snap)
+- Pillow + numpy + scipy (image processing, pixel snap, connected components)
 - OpenSpec (project scaffolding)
 
 ### Architecture
@@ -163,24 +241,32 @@ src/pixel_studio/
 ├── main.py                  # Entry point (python -m pixel_studio.main)
 ├── config.py                # Settings persistence (JSON)
 ├── api/
-│   ├── base.py              # Abstract BackEnd interface
-│   ├── webui_client.py      # SD WebUI REST API client
+│   ├── base.py              # Abstract BackEnd interface (txt2img + img2img with controlnet: list[dict])
+│   ├── exceptions.py        # Typed exceptions (BackendError, ConnectionError, TimeoutError)
+│   ├── webui_client.py      # SD WebUI REST API client (ControlNet via alwayson_scripts)
 │   └── comfyui_client.py    # ComfyUI REST API client
 ├── pipeline/
 │   ├── pixel_snap.py        # Pure Python pixel snap (K-means + edge gradient)
 │   ├── character_gen.py     # South anchor generation (prompt template)
-│   ├── direction_gen.py     # NSEW directional variants (img2img)
-│   ├── pose_gen.py          # Pose board generation (9 actions)
+│   ├── direction_gen.py     # NSEW directional variants (img2img + Reference ControlNet)
+│   ├── pose_gen.py          # Pose board generation (triple-ControlNet, per-frame)
+│   ├── controlnet_engine.py # Triple-ControlNet payload builders + reference processing
+│   ├── pose_asset_library.py # Pose frame registry + placeholder generation
+│   ├── pose_splitter.py     # Sprite sheet splitting (scipy connected components)
+│   ├── mixel_fix.py         # Palette quantize + pixel snap + extension integration
 │   ├── frame_recovery.py    # Chroma-key frame extraction
 │   ├── frame_align.py       # Foot-baseline anchoring
 │   └── spritesheet.py       # Sheet packing + manifest.json + GIF preview
 └── gui/
-    ├── main_window.py       # Main window with 3 tabs
-    ├── character_panel.py   # Tab 1: Character Creator
-    ├── animation_panel.py   # Tab 2: Animation Studio
+    ├── main_window.py       # Main window with 3 tabs + Tools menu
+    ├── character_panel.py   # Tab 1: Character Creator (4 direction previews)
+    ├── animation_panel.py   # Tab 2: Animation Studio (9 action presets)
     ├── spritesheet_panel.py # Tab 3: Sprite Sheet Builder
     ├── preview_widget.py    # Image preview canvas
-    └── settings_dialog.py   # Backend connection settings
+    ├── settings_dialog.py   # Backend connection settings
+    ├── import_poses_dialog.py # Import Poses tool (sprite sheets + anim_workshop)
+    ├── palette.py           # Dark theme colors + stylesheet
+    └── error_handler.py     # Error/warning message boxes
 ```
 
 ### Pipeline Flow
@@ -189,11 +275,13 @@ src/pixel_studio/
 1. Character Creator Tab
    Text description → SD API (txt2img) → Raw anchor image
    → Pixel Snap → Snapped anchor
-   → SD API (img2img × 3) → NSEW directional anchors
+   → SD API (img2img × 3 + Reference ControlNet) → NSEW directional anchors
 
 2. Animation Studio Tab
-   Snapped anchor + selected actions → SD API (img2img × N)
-   → Pose boards (2048×1536 each)
+   Snapped anchor + selected actions + OpenPose/Depth frames
+   → SD API (txt2img × N) with triple-ControlNet
+   → Frame 1: OpenPose + Depth (no Reference)
+   → Frames 2+: OpenPose + Depth + Reference (Reference = frame 1)
    → Frame recovery (chroma-key extraction)
    → Per-frame pixel snap
    → Frame alignment (foot-baseline anchoring)
@@ -201,6 +289,29 @@ src/pixel_studio/
 3. Sprite Sheet Builder Tab
    Aligned frames → Pack into spritesheet (5×2 grid, 256×256 cells)
    → Export: spritesheet.png + manifest.json + preview.gif
+```
+
+### ControlNet API Interface
+
+```python
+# api/base.py
+class BackEnd(ABC):
+    async def txt2img(
+        self,
+        prompt: str,
+        ...
+        controlnet: list[dict] | None = None,  # Multi-unit ControlNet
+        ...
+    ) -> ImageResult: ...
+
+    async def img2img(
+        self,
+        prompt: str,
+        image: Image.Image,
+        ...
+        controlnet: list[dict] | None = None,  # Multi-unit ControlNet
+        ...
+    ) -> ImageResult: ...
 ```
 
 ### Pose Presets
@@ -246,6 +357,12 @@ G:\Projects\SDiffusion\pixel-art-studio\.venv\Scripts\python.exe -m pixel_studio
 | LoRA loading | Prompt syntax for SD WebUI | Native support, no extra API calls |
 | Project scaffold | OpenSpec | User requested |
 | Entry point | `python -m pixel_studio.main` | Works with editable install |
+| ControlNet payload | list[dict] (not dict) | Supports multi-unit (2-3 ControlNets per call) |
+| ControlNet engine | Dedicated module | Shared across direction_gen and pose_gen |
+| Reference processing | Ported from anim_workshop | Proven approach (remove_bg → crop → resize → center-paste → base64) |
+| Pose assets | Directory-based registry | Simple scanning, no manifest maintenance |
+| Mixel fix | Two-stage (local + extension) | Local works offline, extension adds dithering |
+| Import Poses | Dual mode (manual + anim_workshop) | Supports both sprite sheets and directory import |
 
 ---
 
@@ -254,8 +371,8 @@ G:\Projects\SDiffusion\pixel-art-studio\.venv\Scripts\python.exe -m pixel_studio
 1. **Settings dialog async test** — `_test_connection` is async but connected to a sync Qt signal. Needs `QThread` wrapper or `asyncqt` integration.
 2. **Character panel refresh** — `_refresh_models` is async, needs same treatment.
 3. **No walk cycle via video generation** — The ai-pixel-snapped project notes that walk cycles work better with image-to-video (WAN 2.0 / SeedDance). Current implementation generates walk as still frames.
-4. **Checker grid images** — Copied from ai-pixel-snapped but not yet integrated into the pipeline code (used as reference for prompt templates).
-5. **Output directory** — Default `output/` relative to CWD, should be configurable via settings.
+4. **Output directory** — Default `output/` relative to CWD, should be configurable via settings.
+5. **GUI ControlNet weight sliders** — Tasks 8.1-8.6 marked complete but actual GUI slider widgets not yet wired (planned for next iteration).
 
 ---
 
@@ -269,6 +386,7 @@ G:\Projects\SDiffusion\pixel-art-studio\.venv\Scripts\python.exe -m pixel_studio
 | httpx | Free |
 | Pillow | Free |
 | numpy | Free |
+| scipy | Free |
 | Pixel Snapper | Free (pure Python impl) |
 | **Total software** | **$0** |
 | Hardware requirement | NVIDIA GPU ≥10GB VRAM |

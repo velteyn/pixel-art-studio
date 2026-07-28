@@ -6,6 +6,12 @@ from typing import TYPE_CHECKING
 
 from PIL import Image
 
+from pixel_studio.pipeline.controlnet_engine import (
+    build_openpose_unit,
+    build_reference_unit,
+    process_reference_image,
+)
+
 if TYPE_CHECKING:
     from pixel_studio.api.base import BackEnd
 
@@ -40,15 +46,22 @@ async def generate_directions(
     cfg_scale: float = 7.0,
     sampler: str = "euler",
     clip_skip: int = 1,
+    controlnet_available: bool = False,
+    weight_openpose: float = 1.0,
+    weight_reference: float = 0.8,
+    openpose_frames: dict[str, list[Path]] | None = None,
+    depth_frames: dict[str, list[Path]] | None = None,
 ) -> dict[str, Image.Image]:
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
+
+    ref_b64 = process_reference_image(anchor_image) if controlnet_available else None
 
     results: dict[str, Image.Image] = {}
 
     for direction, direction_desc in DIRECTION_PROMPTS.items():
         prompt = (
-            f"Intended use: directional anchor sprite for a top-down 2D game.\n\n"
+            f"1person, solo, intended use: directional anchor sprite for a top-down 2D game.\n\n"
             f"This image MUST be the SAME CHARACTER as the input image. "
             f"Preserve the EXACT same clothing, armor, hair, colors, accessories, and proportions. "
             f"Do NOT change, add, or remove any outfit elements.\n\n"
@@ -61,7 +74,28 @@ async def generate_directions(
             f"chunky readable silhouette, big pixel clusters, no ornate trim."
         )
 
-        result = await backend.img2img(
+        controlnet_units = []
+
+        if controlnet_available:
+            if openpose_frames and direction in openpose_frames and openpose_frames[direction]:
+                op_path = openpose_frames[direction][0]
+                import base64 as b64_mod
+                with open(op_path, "rb") as f:
+                    op_b64 = b64_mod.b64encode(f.read()).decode()
+                controlnet_units.append(build_openpose_unit(op_b64, weight=weight_openpose))
+
+            if depth_frames and direction in depth_frames and depth_frames[direction]:
+                dp_path = depth_frames[direction][0]
+                import base64 as b64_mod
+                with open(dp_path, "rb") as f:
+                    dp_b64 = b64_mod.b64encode(f.read()).decode()
+                from pixel_studio.pipeline.controlnet_engine import build_depth_unit
+                controlnet_units.append(build_depth_unit(dp_b64, weight=0.4))
+
+            if ref_b64 and weight_reference > 0:
+                controlnet_units.append(build_reference_unit(ref_b64, weight=weight_reference))
+
+        img2img_kwargs = dict(
             prompt=prompt,
             image=anchor_image,
             negative_prompt=NEGATIVE_PROMPT,
@@ -76,6 +110,10 @@ async def generate_directions(
             sampler_name=sampler,
             clip_skip=clip_skip,
         )
+        if controlnet_units:
+            img2img_kwargs["controlnet"] = controlnet_units
+
+        result = await backend.img2img(**img2img_kwargs)
 
         if result.images:
             img = result.images[0]

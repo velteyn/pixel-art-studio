@@ -6,7 +6,7 @@ import threading
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, QEventLoop, QTimer
-from PyQt6.QtGui import QCloseEvent
+from PyQt6.QtGui import QCloseEvent, QAction
 from PyQt6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -15,6 +15,8 @@ from PyQt6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QSplitter,
     QStatusBar,
     QTabWidget,
@@ -96,9 +98,12 @@ class MainWindow(QMainWindow):
         self._backend_type: str = "sd-webui"
         self._connect_worker: ConnectWorker | None = None
 
+        self._setup_menu()
+
         central = QWidget()
         self.setCentralWidget(central)
         main_layout = QVBoxLayout(central)
+        main_layout.setContentsMargins(0, 0, 0, 0)
 
         toolbar = QHBoxLayout()
         self._connect_btn = QPushButton("Connect")
@@ -113,12 +118,13 @@ class MainWindow(QMainWindow):
         self._open_output_btn.clicked.connect(self._on_open_output)
         toolbar.addWidget(self._open_output_btn)
 
-        main_layout.addLayout(toolbar)
-
         self._tabs = QTabWidget()
         self._character_panel = CharacterPanel()
+        self._character_panel.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         self._animation_panel = AnimationPanel()
+        self._animation_panel.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         self._spritesheet_panel = SpriteSheetPanel()
+        self._spritesheet_panel.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
 
         self._tabs.addTab(self._character_panel, "Character Creator")
         self._tabs.addTab(self._animation_panel, "Animation Studio")
@@ -127,12 +133,39 @@ class MainWindow(QMainWindow):
         self._character_panel.character_generated.connect(self._on_character_generated)
         self._animation_panel.frames_ready.connect(self._on_frames_ready)
 
-        main_layout.addWidget(self._tabs)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+
+        scroll_content = QWidget()
+        scroll.setWidget(scroll_content)
+        scroll_layout = QVBoxLayout(scroll_content)
+        scroll_layout.setContentsMargins(4, 4, 4, 4)
+        scroll_layout.addLayout(toolbar)
+        scroll_layout.addWidget(self._tabs)
+        scroll_layout.addStretch()
+
+        main_layout.addWidget(scroll)
 
         self._status_bar = QStatusBar()
         self.setStatusBar(self._status_bar)
         self._status_bar.showMessage("Ready")
         log.debug("[MainWindow.__init__] DONE")
+
+    def _setup_menu(self) -> None:
+        menu_bar = self.menuBar()
+        tools_menu = menu_bar.addMenu("&Tools")
+
+        import_poses_action = QAction("&Import Poses...", self)
+        import_poses_action.setStatusTip("Import sprite sheets and split them into individual pose frames")
+        import_poses_action.triggered.connect(self._on_import_poses)
+        tools_menu.addAction(import_poses_action)
+
+    def _on_import_poses(self) -> None:
+        from pixel_studio.gui.import_poses_dialog import ImportPosesDialog
+        dialog = ImportPosesDialog(parent=self)
+        dialog.exec()
 
     def _on_connect(self) -> None:
         log.debug("[MainWindow._on_connect] opening SettingsDialog")
@@ -178,6 +211,7 @@ class MainWindow(QMainWindow):
             log.debug("[MainWindow._on_connect_finished] setting backend on animation_panel")
             self._animation_panel.set_backend(self._backend_type, self._backend_url)
             log.debug("[MainWindow._on_connect_finished] backends set OK")
+            self._check_controlnet()
         else:
             self._connection_label.setText("Connection failed")
             self._status_bar.showMessage("Connection failed")
@@ -189,6 +223,39 @@ class MainWindow(QMainWindow):
 
         self._connect_btn.setEnabled(True)
         log.debug("[MainWindow._on_connect_finished] DONE")
+
+    def _check_controlnet(self) -> None:
+        class ControlNetCheckWorker(QThread):
+            finished = pyqtSignal(bool)
+
+            def __init__(self, backend_type: str, url: str):
+                super().__init__()
+                self._backend_type = backend_type
+                self._url = url
+
+            def run(self):
+                import asyncio
+                from pixel_studio.api.webui_client import WebUIClient
+                from pixel_studio.api.comfyui_client import ComfyUIClient
+                backend = WebUIClient() if self._backend_type == "sd-webui" else ComfyUIClient()
+                loop = asyncio.new_event_loop()
+                try:
+                    loop.run_until_complete(backend.connect(self._url))
+                    models = loop.run_until_complete(backend.list_controlnet_models())
+                    available = len(models) > 0
+                except Exception:
+                    available = False
+                finally:
+                    loop.close()
+                self.finished.emit(available)
+
+        check_worker = ControlNetCheckWorker(self._backend_type, self._backend_url)
+        check_worker.finished.connect(lambda available: (
+            self._character_panel.set_controlnet_available(available),
+            self._animation_panel.set_controlnet_available(available),
+            log.debug("[MainWindow._check_controlnet] ControlNet %s", "available" if available else "not available"),
+        ))
+        check_worker.start()
 
     def _on_character_generated(self, anchor_image) -> None:
         self._animation_panel.set_anchor(anchor_image)
