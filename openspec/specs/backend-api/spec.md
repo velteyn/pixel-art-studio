@@ -1,13 +1,24 @@
-# Backend API
+## MODIFIED Requirements
 
-## Purpose
+### Requirement: BackEnd abstraction
+The system SHALL provide an abstract `BackEnd` interface that all SD backend clients implement. The interface SHALL define: `connect(url)`, `is_connected()`, `list_checkpoints()`, `list_vaes()`, `list_loras()`, `list_controlnet_models()`, `list_controlnet_modules()`, `switch_checkpoint(name)`, `txt2img(...)`, and `img2img(...)`.
 
-Defines the REST API client interfaces for communicating with AUTOMATIC1111 SD WebUI and ComfyUI backends, including model management, image generation, and error handling.
+#### Scenario: Interface compliance
+- **WHEN** a new backend client is created
+- **THEN** it SHALL implement all abstract methods of `BackEnd` and be usable anywhere a `BackEnd` is accepted
 
-## Requirements
+#### Scenario: ControlNet support in generation methods
+- **WHEN** `txt2img()` or `img2img()` is called with a `controlnet` parameter
+- **THEN** the parameter SHALL be a `list[dict] | None` where each dict represents one ControlNet unit
+- **AND** the backend SHALL pass the list to the underlying API
+
+#### Scenario: Sampler and clip_skip forwarded
+- **WHEN** `txt2img()` or `img2img()` is called with `sampler_name` and `clip_skip`
+- **THEN** WebUI SHALL include `sampler_name` in the payload and `override_settings.CLIP_stop_at_last_layers` when `clip_skip > 1`
+- **AND** ComfyUI SHALL use the sampler name in the KSampler node and insert a `CLIPSetLastLayer` node when `clip_skip > 1`
 
 ### Requirement: WebUI client connects to AUTOMATIC1111
-The WebUIClient SHALL connect to an AUTOMATIC1111 SD WebUI instance via its REST API. The client SHALL use `httpx.AsyncClient` for all HTTP communication. Connection and request failures SHALL raise typed exceptions instead of returning empty results.
+The `WebUIClient` SHALL connect to an AUTOMATIC1111 SD WebUI instance via its REST API (`/sdapi/v1/*`). The client SHALL use `httpx.AsyncClient` for all HTTP communication. Connection and request failures SHALL raise typed exceptions.
 
 #### Scenario: Successful connection
 - **WHEN** `WebUIClient.connect(url)` is called with a valid WebUI URL
@@ -17,31 +28,36 @@ The WebUIClient SHALL connect to an AUTOMATIC1111 SD WebUI instance via its REST
 - **WHEN** `WebUIClient.connect(url)` is called with an unreachable URL
 - **THEN** `is_connected()` SHALL return `False`
 
-#### Scenario: Connection refused raises exception
-- **WHEN** a request to the backend fails with a connection error
-- **THEN** the client SHALL raise a `ConnectionError` with the URL and failure reason
-
 ### Requirement: ComfyUI client connects to ComfyUI
-The ComfyUIClient SHALL connect to a ComfyUI instance via its REST API and WebSocket. The client SHALL poll `/history/{prompt_id}` to retrieve completed workflow outputs. Connection and request failures SHALL raise typed exceptions.
+The `ComfyUIClient` SHALL connect to a ComfyUI instance via its REST API. The client SHALL poll `/history/{prompt_id}` to retrieve completed workflow outputs.
 
 #### Scenario: Successful connection
 - **WHEN** `ComfyUIClient.connect(url)` is called with a valid ComfyUI URL
 - **THEN** `is_connected()` SHALL return `True`
 
-#### Scenario: Workflow execution timeout raises exception
-- **WHEN** a workflow does not complete within 150 seconds
-- **THEN** the client SHALL raise a `TimeoutError` with the operation name
+#### Scenario: Workflow execution
+- **WHEN** `txt2img()` or `img2img()` is called
+- **THEN** the client SHALL submit a workflow to `/prompt`, poll `/history/{id}` until completion, and return the resulting images
+- **AND** SHALL timeout after 150 seconds if no result is received
 
 ### Requirement: Model listing
-Both clients SHALL return checkpoint, VAE, LoRA, and ControlNet model lists. Failures SHALL raise exceptions.
+Both clients SHALL return checkpoint, VAE, LoRA, and ControlNet model lists as `ModelInfo` or `ControlNetInfo` dataclasses.
 
-#### Scenario: Model listing failure
-- **WHEN** `list_checkpoints()`, `list_loras()`, or `list_controlnet_models()` fails due to a connection error
-- **THEN** the client SHALL raise a `ConnectionError`
+#### Scenario: List checkpoints
+- **WHEN** `list_checkpoints()` is called on a connected backend
+- **THEN** the client SHALL return a list of `ModelInfo(title, name)` objects representing all available checkpoints
+
+#### Scenario: List LoRAs
+- **WHEN** `list_loras()` is called on a connected backend
+- **THEN** the client SHALL return a list of `ModelInfo(name, path)` objects representing all available LoRAs
 
 ### Requirement: Image generation
-Both clients SHALL support `txt2img` and `img2img` generation. Failures SHALL raise exceptions.
+Both clients SHALL support `txt2img` (text-to-image) and `img2img` (image-to-image) generation with configurable prompt, negative prompt, dimensions, steps, CFG scale, seed, checkpoint, loras, controlnet, sampler_name, and clip_skip.
 
-#### Scenario: Generation failure raises exception
-- **WHEN** `txt2img()` or `img2img()` fails due to a backend error
-- **THEN** the client SHALL raise a `BackendError` with the status code and response details
+#### Scenario: txt2img generation
+- **WHEN** `txt2img(prompt=..., width=1024, height=1024)` is called
+- **THEN** the client SHALL return an `ImageResult` containing at least one `PIL.Image.Image`
+
+#### Scenario: img2img generation
+- **WHEN** `img2img(prompt=..., image=<PIL.Image>)` is called
+- **THEN** the client SHALL encode the input image, submit it to the backend, and return an `ImageResult` with the generated image(s)

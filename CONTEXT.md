@@ -366,6 +366,24 @@ G:\Projects\SDiffusion\pixel-art-studio\.venv\Scripts\python.exe -m pixel_studio
 
 ---
 
+## Active Experiments
+
+Five structured experiments in `experiments/` testing hypotheses about the triple-ControlNet pipeline before modifying main code. Each is a standalone script with a documented protocol.
+
+| # | What | Tests | Status |
+|---|------|-------|--------|
+| 01 | Resolution vs pose fidelity | `animation-pipeline` — ControlNet at 512/768/1024/1280 | Scripts ready |
+| 02 | Pixel vs realistic checkpoint | `animation-pipeline` — aziibpixelmix vs Juggernaut | Scripts ready |
+| 03 | Uniform ControlNet sizing | `animation-pipeline` — native vs forced-uniform OpenPose | Scripts ready |
+| 04 | Pixelate-last pipeline (E2E) | `animation-pipeline` + `pixel-snap` + `mixel-fix` | Scripts ready |
+| 05 | Batch palette quantization | `mixel-fix` — per-frame vs combined palette | Scripts ready |
+
+**How experiments trace to specs:** Each experiment README links back to the relevant `openspec/specs/` spec. If a hypothesis is confirmed, the spec gets updated before any main code changes.
+
+**To run:** `powershell -File experiments/run_all.ps1` (requires SD WebUI running on `http://127.0.0.1:7860`).
+
+---
+
 ## Known Issues / TODO
 
 1. **Settings dialog async test** — `_test_connection` is async but connected to a sync Qt signal. Needs `QThread` wrapper or `asyncqt` integration.
