@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
+_CHECK_ICON_PATH = (Path(__file__).resolve().parent / "check.svg").as_posix()
+
 # ── Colors ──────────────────────────────────────────────────────────────
 BG_DARK = "#0e1629"
 BG_MID = "#1a1a2e"
@@ -31,9 +35,46 @@ FONT_FAMILY = "Segoe UI, Arial, sans-serif"
 
 # ── Stylesheet ──────────────────────────────────────────────────────────
 APP_STYLESHEET = f"""
-/* ── Main Window ─────────────────────────────────────────────────── */
+/* ── Main Window / Base ──────────────────────────────────────────── */
 QMainWindow {{
     background: {BG_DARK};
+}}
+QWidget {{
+    background: {BG_DARK};
+    color: {TEXT};
+    font-size: {FONT_SIZE};
+}}
+
+/* ── Menu Bar & Menus ────────────────────────────────────────────── */
+QMenuBar {{
+    background: {BG_DARK};
+    color: {TEXT};
+    font-size: {FONT_SIZE};
+}}
+QMenuBar::item {{
+    background: transparent;
+    color: {TEXT};
+    padding: 4px 10px;
+}}
+QMenuBar::item:selected {{
+    background: {ACCENT};
+}}
+QMenu {{
+    background: {BG_MID};
+    color: {TEXT};
+    border: 1px solid {BORDER};
+    font-size: {FONT_SIZE};
+}}
+QMenu::item {{
+    padding: 6px 20px;
+}}
+QMenu::item:selected {{
+    background: {ACCENT};
+}}
+QMenu::separator {{
+    height: 1px;
+    background: {BORDER};
+    margin: 4px 8px;
 }}
 
 /* ── Tabs ────────────────────────────────────────────────────────── */
@@ -95,15 +136,41 @@ QPushButton:disabled {{
 }}
 
 /* ── Inputs ──────────────────────────────────────────────────────── */
-QLineEdit, QTextEdit, QSpinBox {{
+QLineEdit, QTextEdit, QSpinBox, QDoubleSpinBox {{
     background: {BG_MID};
     color: {TEXT};
     border: 1px solid {BORDER};
     padding: 6px;
     font-size: {FONT_SIZE};
 }}
-QLineEdit:focus, QTextEdit:focus, QSpinBox:focus {{
+QLineEdit:focus, QTextEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
     border: 1px solid {ACCENT};
+}}
+
+/* ── Check Boxes ─────────────────────────────────────────────────── */
+QCheckBox {{
+    color: {TEXT};
+    font-size: {FONT_SIZE};
+    spacing: 6px;
+}}
+QCheckBox::indicator {{
+    width: 16px;
+    height: 16px;
+    border: 1px solid {BORDER};
+    border-radius: 3px;
+    background: {BG_MID};
+}}
+QCheckBox::indicator:hover {{
+    border: 1px solid {ACCENT};
+}}
+QCheckBox::indicator:checked {{
+    background: {ACCENT};
+    border: 1px solid {ACCENT};
+    image: url("{_CHECK_ICON_PATH}");
+}}
+QCheckBox::indicator:disabled {{
+    border: 1px solid {BORDER_LIGHT};
+    background: {BG_DARK};
 }}
 
 /* ── ComboBox ────────────────────────────────────────────────────── */

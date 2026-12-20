@@ -247,6 +247,7 @@ src/pixel_studio/
 │   └── comfyui_client.py    # ComfyUI REST API client
 ├── pipeline/
 │   ├── pixel_snap.py        # Pure Python pixel snap (K-means + edge gradient)
+│   ├── image_pixelize.py    # Scale detection + pixelize AI images + background cleanup
 │   ├── character_gen.py     # South anchor generation (prompt template)
 │   ├── direction_gen.py     # NSEW directional variants (img2img + Reference ControlNet)
 │   ├── pose_gen.py          # Pose board generation (triple-ControlNet, per-frame)
@@ -265,6 +266,7 @@ src/pixel_studio/
     ├── preview_widget.py    # Image preview canvas
     ├── settings_dialog.py   # Backend connection settings
     ├── import_poses_dialog.py # Import Poses tool (sprite sheets + anim_workshop)
+    ├── pixelize_dialog.py   # Tools → Pixelize AI Image dialog
     ├── palette.py           # Dark theme colors + stylesheet
     └── error_handler.py     # Error/warning message boxes
 ```
@@ -368,15 +370,18 @@ G:\Projects\SDiffusion\pixel-art-studio\.venv\Scripts\python.exe -m pixel_studio
 
 ## Active Experiments
 
-Five structured experiments in `experiments/` testing hypotheses about the triple-ControlNet pipeline before modifying main code. Each is a standalone script with a documented protocol.
+Structured experiments in `experiments/` testing hypotheses about the generation pipeline before modifying main code. Each is a standalone script with a documented protocol.
 
 | # | What | Tests | Status |
 |---|------|-------|--------|
-| 01 | Resolution vs pose fidelity | `animation-pipeline` — ControlNet at 512/768/1024/1280 | Scripts ready |
-| 02 | Pixel vs realistic checkpoint | `animation-pipeline` — aziibpixelmix vs Juggernaut | Scripts ready |
-| 03 | Uniform ControlNet sizing | `animation-pipeline` — native vs forced-uniform OpenPose | Scripts ready |
-| 04 | Pixelate-last pipeline (E2E) | `animation-pipeline` + `pixel-snap` + `mixel-fix` | Scripts ready |
-| 05 | Batch palette quantization | `mixel-fix` — per-frame vs combined palette | Scripts ready |
+| 01 | Resolution vs pose fidelity | `animation-pipeline` - ControlNet at 512/768/1024/1280 | Ran: resolution did not change pose adherence |
+| 02 | Pixel vs realistic checkpoint | `animation-pipeline` - aziibpixelmix vs Juggernaut | Ran: Juggernaut is SDXL (ControlNet SD1.5 incompatible); use SD1.5 realistic e.g. liberty |
+| 03 | Uniform ControlNet sizing | `animation-pipeline` - native vs forced-uniform OpenPose | Scripts ready |
+| 04 | Pixelate-last pipeline (E2E) | `animation-pipeline` + `pixel-snap` + `mixel-fix` | Ran with liberty SD1.5 |
+| 05 | Batch palette quantization | `mixel-fix` - per-frame vs combined palette | Scripts ready |
+| 06 | Realistic stroke + ControlNet weights | `animation-pipeline` - liberty + OpenPose/Depth weights | Ran: liberty follows pose, extra foot/shadow minor |
+| 07 | Image → real pixel art | `pixel-snap` + `mixel-fix` | Ran: `image_pixelize.py` (scale detect, binary alpha, palette from opaque, Bayer dither, fuchsia flag, border cleanup) |
+| 08 | ComfyUI pixel-art fidelity | `animation-pipeline` + `pixel-snap` | Ran: native 128/256/512 gen is crisp (blur 1px, hard grid); PixelArtify ≈ Python pixelize; low-res img2img fails |
 
 **How experiments trace to specs:** Each experiment README links back to the relevant `openspec/specs/` spec. If a hypothesis is confirmed, the spec gets updated before any main code changes.
 

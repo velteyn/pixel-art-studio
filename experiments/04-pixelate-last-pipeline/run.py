@@ -21,28 +21,19 @@ from experiments.shared.pixel_snap import apply_mixel_fix
 logging.basicConfig(level=logging.INFO, format="%(levelname)s | %(message)s")
 logger = logging.getLogger(__name__)
 
-POSE_OPENPOSE_DIR = Path("poses/walk/openpose")
-POSE_DEPTH_DIR = Path("poses/walk/depth")
+POSE_OPENPOSE_DIR = Path("poses/walk/openpose_norm")
+POSE_DEPTH_DIR = Path("poses/walk/depth_norm")
 OUTPUT_DIR = Path("experiments/04-pixelate-last-pipeline/results")
 
-DESCRIPTION = "a knight in silver armor with a blue cape"
+DESCRIPTION = "a young man in a simple tunic and trousers"
 
-CHARACTER_PROMPT = (
-    "1person, solo, {desc}, "
-    "facing forward, centered on a 1024x1024 square canvas with generous margin, "
-    "{style} on #00FF00 chroma green flat opaque background"
-)
-POSITIVE = (
-    "intended use: a reusable walking animation spritesheet for a top-down 2D game. "
-    "Same already-approved sprite character, keep this as the same character, not a redesign. "
-    "Create 8 readable walk cycle poses. Frame 1 is contact pose, frame 8 completes the cycle. "
-    "Consistent stride length, arms swinging naturally. "
-    "{style} on #00FF00 chroma green background."
-)
 NEGATIVE = (
     "photorealistic, 3d render, smooth gradients, soft edges, anti-aliasing, "
     "detailed texture, complex background, shadow, multiple characters, "
-    "frame bleeding, extra limbs, extra heads"
+    "electricity, lightning, magic, glow, energy, sparkles, aura, "
+    "background pattern, texture, gradient, scenery, landscape, props, "
+    "weapon, sword, shield, dagger, spear, axe, bow, gun, item, object in hands, holding, "
+    "frame bleeding, extra limbs, extra heads, extra feet, extra legs"
 )
 
 SEED = 42
@@ -66,6 +57,7 @@ async def run() -> None:
 
     if not op_paths:
         logger.error("No OpenPose frames in %s", POSE_OPENPOSE_DIR)
+        return
 
     async with WebUIClient() as client:
         ok = await client.check_connection()
@@ -77,36 +69,36 @@ async def run() -> None:
         logger.info("=== Pixel-First Pipeline ===")
         await client.switch_checkpoint("aziibpixelmix_v10")
 
-        pixel_style = "polished 16-bit JRPG pixel art, crisp chunky pixels, dark outline clusters, big pixel clusters"
+        pixel_prompt = (
+            f"1person, solo, {DESCRIPTION}, empty hands, no weapon, "
+            "facing forward, standing on solid flat lime green background, "
+            "plain empty background, no scenery, no effects, "
+            "polished 16-bit JRPG pixel art, crisp chunky pixels, dark outline clusters"
+        )
         anchor = await client.txt2img(
-            prompt=CHARACTER_PROMPT.format(desc=DESCRIPTION, style=pixel_style),
+            prompt=pixel_prompt,
             negative_prompt=NEGATIVE,
             width=1024, height=1024, seed=SEED,
         )
         if anchor:
             anchor.save(pixel_first_dir / "01-anchor.png")
-
-            # Generate walk frames with triple-ControlNet
             ref_b64 = _image_to_b64(anchor)
             for i in range(N_FRAMES):
-                op_b64 = _image_to_b64(Image.open(op_paths[i]).convert("RGBA")) if i < len(op_paths) else None
-                dp_b64 = _image_to_b64(Image.open(dp_paths[i]).convert("RGBA")) if i < len(dp_paths) else None
+                op_b64 = _image_to_b64(Image.open(op_paths[i]).convert("RGBA"))
+                dp_b64 = _image_to_b64(Image.open(dp_paths[i]).convert("RGBA"))
                 ref_for_frame = ref_b64 if i > 0 else None
 
-                units = []
-                if op_b64:
-                    units.append(build_openpose_unit(op_b64))
-                if dp_b64:
-                    units.append(build_depth_unit(dp_b64))
+                units = [build_openpose_unit(op_b64)]
+                units.append(build_depth_unit(dp_b64))
                 if ref_for_frame:
                     units.append(build_reference_unit(ref_for_frame))
 
                 frame = await client.txt2img(
-                    prompt=POSITIVE.format(style=pixel_style),
+                    prompt=pixel_prompt,
                     negative_prompt=NEGATIVE,
                     width=1024, height=1024,
                     seed=SEED + i,
-                    controlnet=units if units else None,
+                    controlnet=units,
                 )
                 if frame:
                     frame.save(pixel_first_dir / f"02-frame-{i+1:02d}.png")
@@ -115,41 +107,41 @@ async def run() -> None:
 
         # ── Pixel-last: proposed pipeline ──
         logger.info("=== Pixel-Last Pipeline ===")
-        await client.switch_checkpoint("Juggernaut_X_RunDiffusion")
+        await client.switch_checkpoint("liberty_main")
 
-        realistic_style = "high detail, sharp focus, clean edges, full illustration quality"
+        hr_prompt = (
+            f"1person, solo, {DESCRIPTION}, empty hands, no weapon, "
+            "facing forward, standing on solid flat lime green background, "
+            "plain empty background, no scenery, no effects, "
+            "high detail, sharp focus, clean edges, full body"
+        )
         anchor_hr = await client.txt2img(
-            prompt=CHARACTER_PROMPT.format(desc=DESCRIPTION, style=realistic_style),
+            prompt=hr_prompt,
             negative_prompt=NEGATIVE,
             width=1024, height=1024, seed=SEED,
         )
         if anchor_hr:
             anchor_hr.save(pixel_last_dir / "01-anchor-hr.png")
-
             ref_b64 = _image_to_b64(anchor_hr)
             for i in range(N_FRAMES):
-                op_b64 = _image_to_b64(Image.open(op_paths[i]).convert("RGBA")) if i < len(op_paths) else None
-                dp_b64 = _image_to_b64(Image.open(dp_paths[i]).convert("RGBA")) if i < len(dp_paths) else None
+                op_b64 = _image_to_b64(Image.open(op_paths[i]).convert("RGBA"))
+                dp_b64 = _image_to_b64(Image.open(dp_paths[i]).convert("RGBA"))
                 ref_for_frame = ref_b64 if i > 0 else None
 
-                units = []
-                if op_b64:
-                    units.append(build_openpose_unit(op_b64))
-                if dp_b64:
-                    units.append(build_depth_unit(dp_b64))
+                units = [build_openpose_unit(op_b64)]
+                units.append(build_depth_unit(dp_b64))
                 if ref_for_frame:
                     units.append(build_reference_unit(ref_for_frame))
 
                 frame = await client.txt2img(
-                    prompt=POSITIVE.format(style="full illustration, sharp focus, consistent character"),
+                    prompt=hr_prompt,
                     negative_prompt=NEGATIVE,
                     width=1024, height=1024,
                     seed=SEED + i,
-                    controlnet=units if units else None,
+                    controlnet=units,
                 )
                 if frame:
                     frame.save(pixel_last_dir / f"02-frame-hr-{i+1:02d}.png")
-                    # Pixelate everything at the very end
                     snapped = apply_mixel_fix(frame, num_colors=32, dither=False, pixel_snap=True, grid_size=8)
                     snapped.save(pixel_last_dir / f"03-pixelated-{i+1:02d}.png")
 

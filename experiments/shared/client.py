@@ -19,7 +19,7 @@ from PIL import Image
 logger = logging.getLogger(__name__)
 
 DEFAULT_URL = "http://127.0.0.1:7860"
-TIMEOUT = 120.0
+TIMEOUT = 300.0
 
 
 class WebUIClient:

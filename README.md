@@ -12,6 +12,8 @@ Pixel Art Studio connects to a running **AUTOMATIC1111 WebUI** or **ComfyUI** in
 
 3. **Sprite Sheet Builder** — Pack aligned frames into a spritesheet grid, export a `manifest.json` for game engine integration, and generate a GIF preview.
 
+4. **Pixelize AI Image (Tools menu)** — Convert a blurred / AI-generated pseudo-pixel-art image (e.g. Gemini/DALL-E output) into real pixel art: pick an **ideal resolution** (perfect square pixels) or custom size, palette quantized from opaque pixels only, binary crisp alpha, chroma-background cleanup with fringe removal, **Bayer dithering**, optional fuchsia flagging of ambiguous pixels for manual fixes in Pixelorama, and optional **Upscale ×N** for a larger canvas (each pixel becomes an N×N block).
+
 All processing runs **100% locally** — no cloud APIs, no data leaves your machine.
 
 ### Triple-ControlNet Pipeline
@@ -25,6 +27,18 @@ Every generation step uses up to 3 ControlNet units for maximum consistency:
 | Reference | `reference_adain+attn` (model-free) | 0.8 | Identity preservation from anchor |
 
 Frame 1 uses OpenPose + Depth only. Frames 2+ add Reference ControlNet using frame 1 as the identity source.
+
+### Pixelize AI Image Pipeline
+
+AI-generated "pixel art" is often blurred pseudo-pixel-art with no true grid. `image_pixelize.py` converts it to real pixel art:
+
+1. **Grid periodicity check** — detect whether a hard nearest-neighbor grid exists
+2. **Scale sweep** — for candidate scales (2–16): BOX downscale → palette quantize → NEAREST upscale → measure correlation with the source; pick the largest scale whose correlation stays ≥ 0.92 (detail-preserving: chunkiest pixels that still preserve the art; each resolution in the dropdown shows its fidelity %)
+3. **Alpha-aware convert** — per-cell opaque coverage threshold (≥50%) gives binary alpha (0 or 255, no semi-transparent pixels); each cell color averages **opaque pixels only**; palette built from opaque cells only (no background/transparent pollution). Sizing is either an integer `scale` (atom size) or an exact `target_size=(width, height)` in pixels (BOX/area resampling for any resolution). Auto-detect is detail-preserving: it picks the largest scale with ≥ 92% reconstruction correlation (e.g. scale 2 → 746×320 on blurred AI art instead of scale 4)
+4. **Dither, flag & upscale** — optional ordered 4×4 Bayer dithering between the two nearest palette colors for in-between/shadow tones; optional fuchsia `#FF00FF` flagging of high-error pixels for manual fixes in Pixelorama; optional **Upscale ×N** (nearest-neighbor) turns each pixel into an N×N square block for a larger canvas (e.g. 156×156 at 4× → 624×624) without changing the art
+5. **Clean background** — `remove_background` strips uniform/chroma backgrounds on the *source* before quantization (so background colors don't steal palette slots); border-connected for neutral gray backgrounds, plus enclosed pockets and hue-matched anti-aliased fringe pixels for saturated chroma keys (e.g. lime green); skipped automatically when the border is already transparent
+
+Accessible from **Tools → Pixelize AI Image...**; the **Resolution** dropdown lists the ideal resolutions for the loaded image (integer atom scale → perfect square pixels) with fidelity %, plus **Auto-detect** and **Custom (W × H)** (with aspect-ratio lock and a warning when the custom size gives a non-integer scale, i.e. uneven blocks). Palette size configurable, dither, flag, upscale options, side-by-side preview and save.
 
 ### Mixel Fix Pipeline
 
@@ -245,7 +259,7 @@ pytest tests/ -v
 
 ### Test Coverage
 
-290 tests across 19 test files covering:
+353 tests across 20 test files covering:
 
 | Module | What's Tested |
 |--------|---------------|
@@ -255,6 +269,7 @@ pytest tests/ -v
 | `test_webui_client.py` | Connect, list models, txt2img, img2img, ControlNet payload (mocked HTTP) |
 | `test_comfyui_client.py` | Connect, list models, workflow building, submit+poll (mocked HTTP) |
 | `test_pixel_snap.py` | K-means quantize, edge gradient, pitch estimation, chroma |
+| `test_image_pixelize.py` | Grid periodicity, scale detection, alpha-binary conversion, dithering, flagging, border-connected cleanup |
 | `test_character_gen.py` | Prompt templates, anchor generation (mocked backend) |
 | `test_direction_gen.py` | Direction prompts, generation, ControlNet Reference (mocked backend) |
 | `test_pose_gen.py` | All 9 presets, pose board generation, ControlNet triple-unit (mocked backend) |
@@ -292,6 +307,7 @@ pixel-art-studio/
 │   │   └── comfyui_client.py    # ComfyUI REST API client
 │   ├── pipeline/
 │   │   ├── pixel_snap.py        # K-means + edge gradient pixel snap
+│   │   ├── image_pixelize.py    # Scale detection + pixelize AI images + background cleanup
 │   │   ├── character_gen.py     # South anchor generation
 │   │   ├── direction_gen.py     # NSEW directional variants (with Reference ControlNet)
 │   │   ├── pose_gen.py          # Pose board generation (with triple-ControlNet)
@@ -310,9 +326,10 @@ pixel-art-studio/
 │       ├── preview_widget.py    # Image preview canvas
 │       ├── settings_dialog.py   # Backend connection settings
 │       ├── import_poses_dialog.py # Import Poses tool (sprite sheets + anim_workshop)
+│       ├── pixelize_dialog.py   # Tools → Pixelize AI Image dialog
 │       ├── palette.py           # Dark theme colors + stylesheet
 │       └── error_handler.py     # Error/warning message boxes
-├── tests/                       # 290 tests
+├── tests/                       # 311 tests
 ├── install.bat                  # Windows installer
 ├── run.bat                      # Windows launcher
 ├── pyproject.toml               # Project metadata

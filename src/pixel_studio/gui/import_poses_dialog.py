@@ -236,8 +236,6 @@ class ImportPosesDialog(QDialog):
         self._stacked_layout.addWidget(self._anim_workshop_widget)
         layout.addWidget(self._stacked_widget)
 
-        self._on_mode_changed(0)
-
         preview_group = QGroupBox("Preview")
         preview_layout = QVBoxLayout()
         self._preview_area = QScrollArea()
@@ -253,6 +251,8 @@ class ImportPosesDialog(QDialog):
 
         self._status_label = QLabel("")
         layout.addWidget(self._status_label)
+
+        self._on_mode_changed(0)
 
     def _on_mode_changed(self, index: int) -> None:
         self._sprite_sheet_widget.setVisible(index == 0)

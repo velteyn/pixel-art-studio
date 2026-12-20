@@ -52,3 +52,10 @@ coverage.xml
 # ── mypy / ruff ────────────────────────────────────────────────────────
 .mypy_cache/
 .ruff_cache/
+
+# Experiments output & derived pose data
+experiments/**/results/
+experiments/_*.png
+poses/*/backup/
+poses/*/*_norm/
+

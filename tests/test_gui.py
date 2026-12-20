@@ -37,12 +37,35 @@ class TestPalette:
     def test_font_size_is_px(self) -> None:
         assert FONT_SIZE.endswith("px")
 
+    def test_stylesheet_styles_menus_and_inputs(self) -> None:
+        for selector in (
+            "QMenuBar", "QMenu", "QDoubleSpinBox", "QCheckBox",
+            "QCheckBox::indicator", "QWidget",
+        ):
+            assert selector in APP_STYLESHEET, f"{selector} not styled"
+
 
 class TestMainWindow:
     def test_creation(self) -> None:
         w = MainWindow()
         assert w.windowTitle() == "Pixel Art Studio"
         assert w.minimumWidth() >= 1200
+        w.close()
+
+    def test_tools_menu_has_pixelize_action(self) -> None:
+        w = MainWindow()
+        menus = w.menuBar().actions()
+        tools = next((a for a in menus if "Tools" in a.text()), None)
+        assert tools is not None
+        actions = [a.text() for a in tools.menu().actions()]
+        assert any("Pixelize AI Image" in t for t in actions)
+        w.close()
+
+    def test_tools_menu_has_import_poses_action(self) -> None:
+        w = MainWindow()
+        tools = next((a for a in w.menuBar().actions() if "Tools" in a.text()), None)
+        actions = [a.text() for a in tools.menu().actions()]
+        assert any("Import Poses" in t for t in actions)
         w.close()
 
     def test_has_tabs(self) -> None:
@@ -209,3 +232,144 @@ class TestGenerateWorker:
         assert w is not None
         assert w._backend_type == "sd-webui"
         assert w._backend_url == "http://127.0.0.1:7860"
+
+
+class TestPixelizeDialog:
+    def test_creation(self) -> None:
+        from pixel_studio.gui.pixelize_dialog import PixelizeDialog
+
+        d = PixelizeDialog()
+        assert d is not None
+        assert d._colors_spin.value() == 32
+        assert d._resolution_combo.currentData() == -1
+        assert d._dither_check.isChecked() is True
+        assert d._flag_check.isChecked() is False
+        assert "bold" in d._flag_check.styleSheet()
+        assert d._upscale_spin.value() == 1
+        assert d._target_w_spin.isEnabled() is False
+        assert d._target_h_spin.isEnabled() is False
+        d.close()
+
+    def test_resolution_combo_presets_from_source(self) -> None:
+        from PIL import Image
+        from pixel_studio.gui.pixelize_dialog import PixelizeDialog
+
+        d = PixelizeDialog()
+        d._source_image = Image.new("RGBA", (200, 100))
+        d._populate_resolution_combo()
+        idx = d._resolution_combo.findData(4)
+        assert idx >= 0
+        assert "50x25" in d._resolution_combo.itemText(idx)
+        assert "% fidelity" in d._resolution_combo.itemText(idx)
+        d.close()
+
+    def test_selecting_preset_enables_custom_fields_off(self) -> None:
+        from PIL import Image
+        from pixel_studio.gui.pixelize_dialog import PixelizeDialog
+
+        d = PixelizeDialog()
+        d._source_image = Image.new("RGBA", (200, 100))
+        d._populate_resolution_combo()
+        custom_idx = d._resolution_combo.findData(0)
+        d._resolution_combo.setCurrentIndex(custom_idx)
+        assert d._target_w_spin.isEnabled() is True
+        assert d._target_h_spin.isEnabled() is True
+        preset_idx = d._resolution_combo.findData(4)
+        d._resolution_combo.setCurrentIndex(preset_idx)
+        assert d._target_w_spin.isEnabled() is False
+        assert d._target_h_spin.isEnabled() is False
+        assert "Perfect squares" in d._resolution_hint.text()
+        d.close()
+
+    def test_custom_size_hint_detects_non_integer_scale(self) -> None:
+        from PIL import Image
+        from pixel_studio.gui.pixelize_dialog import PixelizeDialog
+
+        d = PixelizeDialog()
+        d._source_image = Image.new("RGBA", (200, 100))
+        d._populate_resolution_combo()
+        d._resolution_combo.setCurrentIndex(d._resolution_combo.findData(0))
+        d._target_w_spin.setValue(50)
+        assert d._target_h_spin.value() == 25
+        assert "Perfect squares" in d._resolution_hint.text()
+        d._lock_aspect_check.setChecked(False)
+        d._target_h_spin.setValue(30)
+        assert "non-integer" in d._resolution_hint.text()
+        d.close()
+
+    def test_custom_aspect_lock_updates_height(self) -> None:
+        from PIL import Image
+        from pixel_studio.gui.pixelize_dialog import PixelizeDialog
+
+        d = PixelizeDialog()
+        d._source_image = Image.new("RGBA", (200, 100))
+        d._populate_resolution_combo()
+        d._resolution_combo.setCurrentIndex(d._resolution_combo.findData(0))
+        d._target_w_spin.setValue(50)
+        assert d._target_h_spin.value() == 25
+        d.close()
+
+    def test_custom_aspect_unlock_allows_independent_size(self) -> None:
+        from PIL import Image
+        from pixel_studio.gui.pixelize_dialog import PixelizeDialog
+
+        d = PixelizeDialog()
+        d._source_image = Image.new("RGBA", (200, 100))
+        d._populate_resolution_combo()
+        d._resolution_combo.setCurrentIndex(d._resolution_combo.findData(0))
+        d._lock_aspect_check.setChecked(False)
+        d._target_w_spin.setValue(50)
+        d._target_h_spin.setValue(80)
+        assert d._target_w_spin.value() == 50
+        assert d._target_h_spin.value() == 80
+        d.close()
+
+    def test_editing_custom_size_switches_combo_to_custom(self) -> None:
+        from pixel_studio.gui.pixelize_dialog import PixelizeDialog
+
+        d = PixelizeDialog()
+        assert d._resolution_combo.currentData() == -1
+        d._target_w_spin.setValue(90)
+        assert d._resolution_combo.currentData() == 0
+        d.close()
+
+    def test_convert_worker_accepts_negative_scale_for_auto(self) -> None:
+        from pixel_studio.gui.pixelize_dialog import PixelizeWorker
+
+        w = PixelizeWorker("dummy.png", -1, 32, False)
+        assert w._scale == -1
+        assert w._colors == 32
+        assert w._dither is True
+        assert w._flag is False
+        assert w._target_size is None
+
+    def test_convert_worker_accepts_target_size(self) -> None:
+        from pixel_studio.gui.pixelize_dialog import PixelizeWorker
+
+        w = PixelizeWorker("dummy.png", 0, 32, False, target_size=(64, 32))
+        assert w._target_size == (64, 32)
+
+    def test_convert_worker_accepts_upscale(self) -> None:
+        from pixel_studio.gui.pixelize_dialog import PixelizeWorker
+
+        w = PixelizeWorker("dummy.png", 4, 32, False, upscale=8)
+        assert w._upscale == 8
+
+
+class TestImportPosesDialog:
+    def test_creation(self) -> None:
+        from pixel_studio.gui.import_poses_dialog import ImportPosesDialog
+
+        d = ImportPosesDialog()
+        assert d is not None
+        assert d._mode_combo.currentIndex() == 0
+        d.close()
+
+    def test_creation_as_child_of_main_window(self) -> None:
+        from pixel_studio.gui.import_poses_dialog import ImportPosesDialog
+
+        w = MainWindow()
+        d = ImportPosesDialog(parent=w)
+        assert d.parent() is w
+        d.close()
+        w.close()

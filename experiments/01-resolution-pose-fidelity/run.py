@@ -18,13 +18,18 @@ logger = logging.getLogger(__name__)
 
 POSE_PATH = Path("poses/walk/openpose/frame_0001.png")
 PROMPT = (
-    "1person, solo, a knight in silver armor with a blue cape, "
-    "facing forward, standing on #00FF00 chroma green background, "
+    "1person, solo, a young man in a simple tunic and trousers, "
+    "empty hands, no weapon, "
+    "facing forward, standing on solid flat lime green background, "
+    "plain empty background, no scenery, no effects, "
     "polished 16-bit JRPG pixel art, crisp chunky pixels, dark outline clusters"
 )
 NEGATIVE = (
     "photorealistic, 3d render, smooth gradients, soft edges, anti-aliasing, "
-    "detailed texture, complex background, shadow, multiple characters"
+    "detailed texture, complex background, shadow, multiple characters, "
+    "electricity, lightning, magic, glow, energy, sparkles, aura, "
+    "background pattern, texture, gradient, scenery, landscape, props, "
+    "weapon, sword, shield, dagger, spear, axe, bow, gun, item, object in hands, holding"
 )
 OUTPUT_DIR = Path("experiments/01-resolution-pose-fidelity/results")
 

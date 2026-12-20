@@ -162,9 +162,19 @@ class MainWindow(QMainWindow):
         import_poses_action.triggered.connect(self._on_import_poses)
         tools_menu.addAction(import_poses_action)
 
+        pixelize_action = QAction("&Pixelize AI Image...", self)
+        pixelize_action.setStatusTip("Convert a blurry AI-generated image into real pixel art")
+        pixelize_action.triggered.connect(self._on_pixelize_image)
+        tools_menu.addAction(pixelize_action)
+
     def _on_import_poses(self) -> None:
         from pixel_studio.gui.import_poses_dialog import ImportPosesDialog
         dialog = ImportPosesDialog(parent=self)
+        dialog.exec()
+
+    def _on_pixelize_image(self) -> None:
+        from pixel_studio.gui.pixelize_dialog import PixelizeDialog
+        dialog = PixelizeDialog(parent=self)
         dialog.exec()
 
     def _on_connect(self) -> None:

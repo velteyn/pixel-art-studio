@@ -37,7 +37,7 @@ class TestBuildUnits:
         assert unit["module"] == "none"
         assert unit["model"] == "control_v11p_sd15_openpose"
         assert unit["weight"] == 1.0
-        assert unit["input_image"] == b64
+        assert unit["image"] == b64
         assert unit["enabled"] is True
         assert unit["resize_mode"] == "Resize and Fill"
         assert unit["control_mode"] == "Balanced"
@@ -53,7 +53,7 @@ class TestBuildUnits:
         assert unit["module"] == "none"
         assert unit["model"] == "control_v11f1p_sd15_depth"
         assert unit["weight"] == 0.4
-        assert unit["input_image"] == b64
+        assert unit["image"] == b64
 
     def test_build_depth_unit_custom_weight(self) -> None:
         b64 = _b64_image(_make_test_image())
@@ -66,7 +66,7 @@ class TestBuildUnits:
         assert unit["module"] == "reference_adain+attn"
         assert unit["model"] == "None"
         assert unit["weight"] == 0.8
-        assert unit["input_image"] == b64
+        assert unit["image"] == b64
 
     def test_build_reference_unit_custom_weight(self) -> None:
         b64 = _b64_image(_make_test_image())
