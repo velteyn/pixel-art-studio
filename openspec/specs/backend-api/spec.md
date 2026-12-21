@@ -51,8 +51,18 @@ Both clients SHALL return checkpoint, VAE, LoRA, and ControlNet model lists as `
 - **WHEN** `list_loras()` is called on a connected backend
 - **THEN** the client SHALL return a list of `ModelInfo(name, path)` objects representing all available LoRAs
 
+#### Scenario: ComfyUI workflow graph built in code (LoRA + ControlNet)
+- **WHEN** `ComfyUIClient.txt2img()` or `img2img()` is called with `loras` and/or `controlnet`
+- **THEN** the client SHALL build the workflow graph in code and inject it via `POST /prompt`
+- **AND** LoRAs SHALL be inserted as a `LoraLoader` chain (`lora_name`, `strength_model`, `strength_clip`) feeding KSampler model and CLIP text encoders (clip_skip applied after LoRAs)
+- **AND** each ControlNet unit image SHALL be uploaded via `/upload/image`, then applied with `LoadImage` → `ControlNetLoader` (`control_net_name` with `.pth` default) → `ControlNetApplyAdvanced` chained into KSampler positive/negative
+- **AND** WebUI-only reference units (`module` starting `reference`, model `None`) SHALL be skipped on ComfyUI (logged)
+- **AND** `txt2img`/`img2img` seeding of unit images SHALL NOT require any user-saved workflow JSON or custom nodes
+- **AND** `seed = -1` (Random) SHALL be resolved to a fresh random 32-bit seed per request (not a fixed seed 0) so repeated Generate clicks produce different images
+- **AND** KSampler `scheduler` SHALL be configurable (`normal` default, `karras` used by the Inzaniak-style anchor pipeline)
+
 ### Requirement: Image generation
-Both clients SHALL support `txt2img` (text-to-image) and `img2img` (image-to-image) generation with configurable prompt, negative prompt, dimensions, steps, CFG scale, seed, checkpoint, loras, controlnet, sampler_name, and clip_skip.
+Both clients SHALL support `txt2img` (text-to-image) and `img2img` (image-to-image) generation with configurable prompt, negative prompt, dimensions, steps, CFG scale, seed, checkpoint, loras, controlnet, sampler_name, clip_skip, and scheduler.
 
 #### Scenario: txt2img generation
 - **WHEN** `txt2img(prompt=..., width=1024, height=1024)` is called

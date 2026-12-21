@@ -69,6 +69,7 @@ class BackEnd(ABC):
         controlnet: list[dict] | None = None,
         sampler_name: str = "euler",
         clip_skip: int = 1,
+        scheduler: str = "normal",
     ) -> ImageResult: ...
 
     @abstractmethod
@@ -88,6 +89,7 @@ class BackEnd(ABC):
         controlnet: list[dict] | None = None,
         sampler_name: str = "euler",
         clip_skip: int = 1,
+        scheduler: str = "normal",
     ) -> ImageResult: ...
 
     @staticmethod

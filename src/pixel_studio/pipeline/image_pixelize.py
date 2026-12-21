@@ -38,6 +38,11 @@ DEFAULT_MAX_SCALE = 16
 # least ~92% correlation with the source (0.85 was too coarse for blurred
 # AI pseudo-pixel art — e.g. it picked 4x on prova 3 when 2x retains more).
 DEFAULT_CORRELATION_THRESHOLD = 0.92
+# Candidate scales whose correlation is within this tolerance of the best
+# correlation form the "high-fidelity plateau"; the largest of them wins.
+# Without it, harmonic multiples (e.g. 16x on an 8px-grid pixel-art source)
+# can sneak over the absolute threshold and blur real pixels away.
+DEFAULT_PLATEAU_TOLERANCE = 0.005
 HARD_GRID_THRESHOLD = 0.05
 DEFAULT_BG_TOLERANCE = 30
 DEFAULT_ALPHA_THRESHOLD = 0.5
@@ -103,6 +108,7 @@ def detect_pixel_scale(
     min_scale: int = DEFAULT_MIN_SCALE,
     max_scale: int = DEFAULT_MAX_SCALE,
     threshold: float = DEFAULT_CORRELATION_THRESHOLD,
+    plateau_tolerance: float = DEFAULT_PLATEAU_TOLERANCE,
 ) -> tuple[int, list[dict[str, Any]]]:
     """Estimate the most plausible pixel atom size.
 
@@ -136,8 +142,10 @@ def detect_pixel_scale(
     if not rows:
         return min_scale, rows
 
-    candidates = [r for r in rows if r["correlation"] >= threshold]
-    if candidates:
+    max_corr = max(r["correlation"] for r in rows)
+    if max_corr >= threshold:
+        cutoff = max(threshold, max_corr - plateau_tolerance)
+        candidates = [r for r in rows if r["correlation"] >= cutoff]
         best = max(candidates, key=lambda r: r["scale"])
     else:
         best = max(rows, key=lambda r: r["correlation"])
@@ -355,6 +363,7 @@ def pixelize_image(
     min_scale: int = DEFAULT_MIN_SCALE,
     max_scale: int = DEFAULT_MAX_SCALE,
     threshold: float = DEFAULT_CORRELATION_THRESHOLD,
+    plateau_tolerance: float = DEFAULT_PLATEAU_TOLERANCE,
     target_size: tuple[int, int] | None = None,
     **convert_kwargs: Any,
 ) -> tuple[Image.Image, int]:
@@ -372,7 +381,8 @@ def pixelize_image(
         return output, effective
     if scale is None:
         scale, _rows = detect_pixel_scale(
-            image, colors=colors, min_scale=min_scale, max_scale=max_scale, threshold=threshold
+            image, colors=colors, min_scale=min_scale, max_scale=max_scale,
+            threshold=threshold, plateau_tolerance=plateau_tolerance,
         )
     return convert_to_pixel_art(image, scale, colors=colors, **convert_kwargs), int(scale)
 
@@ -417,8 +427,64 @@ def _border_is_transparent(arr: np.ndarray) -> bool:
 
 
 def _is_chroma_bg(bg: np.ndarray | tuple[int, int, int]) -> bool:
-    """A saturated solid background (e.g. lime green #00FF00) is a chroma key."""
-    return int(max(bg) - min(bg)) >= 60
+    """True chroma-key background (e.g. lime #00FF00): bright AND saturated.
+
+    Ordinary dark green/olive backgrounds (e.g. a green-uniformed soldier on
+    a dark green background) are NOT chroma keys — treating them globally
+    would erase the character's own similarly-colored pixels.
+    """
+    hi, lo = int(max(bg)), int(min(bg))
+    return hi >= 200 and (hi - lo) >= 80
+
+
+def _is_bright_chroma_bg(bg: np.ndarray | tuple[int, int, int]) -> bool:
+    """Bright chroma key (e.g. lime #00FF00) where hue-fringe erosion is safe."""
+    return _is_chroma_bg(bg)
+
+
+ENCLOSED_BG_TOLERANCE = 8
+
+
+def _is_saturated_bg(bg: np.ndarray | tuple[int, int, int]) -> bool:
+    """Colored background (green/blue/etc., not neutral gray)."""
+    return int(max(bg) - min(bg)) >= 40
+
+
+def _border_connected(mask: np.ndarray) -> np.ndarray:
+    labeled, _n = nd_label(mask)
+    border_labels = set(
+        np.concatenate(
+            [labeled[0, :], labeled[-1, :], labeled[:, 0], labeled[:, -1]]
+        ).tolist()
+    )
+    border_labels.discard(0)
+    if not border_labels:
+        return np.zeros_like(mask, dtype=bool)
+    return np.isin(labeled, list(border_labels))
+
+
+SHADOW_BAND_FRACTION = 0.75
+
+
+def _shadow_like_mask(arr: np.ndarray, bg: np.ndarray | tuple[int, int, int]) -> np.ndarray:
+    """Pixels that look like a darkened shadow of the background color.
+
+    Restricted to the bottom band in :func:`_background_mask` so a
+    green-clad character cannot be flooded through its own dark-green pixels.
+    """
+    rgb = arr[:, :, :3].astype(np.int32)
+    bg_arr = np.asarray(bg, dtype=np.int32)
+    dominant = int(np.argmax(bg_arr))
+    others = [c for c in range(3) if c != dominant]
+
+    hue_dominant = (
+        (rgb[:, :, dominant] > rgb[:, :, others[0]])
+        & (rgb[:, :, dominant] > rgb[:, :, others[1]])
+    )
+    not_brighter = np.all(rgb <= bg_arr[None, None, :] + 12, axis=2)
+    darker = rgb.sum(axis=2) <= int(bg_arr.sum()) - 10
+    visible = rgb[:, :, dominant] >= 40
+    return hue_dominant & not_brighter & darker & visible
 
 
 def _background_mask(
@@ -431,16 +497,32 @@ def _background_mask(
     near = diff <= tolerance
     if include_enclosed:
         return near
-    labeled, _n = nd_label(near)
-    border_labels = set(
-        np.concatenate(
-            [labeled[0, :], labeled[-1, :], labeled[:, 0], labeled[:, -1]]
-        ).tolist()
-    )
-    border_labels.discard(0)
-    if not border_labels:
-        return np.zeros_like(near, dtype=bool)
-    return np.isin(labeled, list(border_labels))
+
+    mask = _border_connected(near)
+
+    if _is_saturated_bg(bg):
+        # Shadow mat under the feet: only in the bottom band, and only when
+        # border-connected through background-like pixels, so the character
+        # cannot be flooded through similarly-colored green clothes.
+        band_start = int(arr.shape[0] * SHADOW_BAND_FRACTION)
+        shadow = np.zeros(near.shape, dtype=bool)
+        shadow[band_start:] = _shadow_like_mask(arr[band_start:], bg)
+        mask = mask | _border_connected(near | shadow)
+
+        # Clear *enclosed* pockets of the exact background color (gaps
+        # between cape/arm/legs). Use a strict tolerance so similarly-colored
+        # character pixels (e.g. green uniform) are never touched.
+        strict = diff <= min(tolerance, ENCLOSED_BG_TOLERANCE)
+        labeled, n = nd_label(strict)
+        border_labels = set(
+            np.concatenate(
+                [labeled[0, :], labeled[-1, :], labeled[:, 0], labeled[:, -1]]
+            ).tolist()
+        )
+        enclosed_labels = set(range(1, n + 1)) - border_labels
+        if enclosed_labels:
+            mask = mask | np.isin(labeled, list(enclosed_labels))
+    return mask
 
 
 def _chroma_fringe_mask(
@@ -515,7 +597,7 @@ def remove_background(
     bg = np.median(opaque_border[:, :3], axis=0).astype(np.int32)
     chroma = _is_chroma_bg(bg)
     mask = _background_mask(arr, bg, tolerance, include_enclosed=chroma)
-    if chroma:
+    if _is_bright_chroma_bg(bg):
         fg = (arr[:, :, 3] >= 128) & ~mask
         mask = mask | _chroma_fringe_mask(arr, bg, fg)
     if not mask.any():
@@ -549,7 +631,7 @@ def clean_background(
     bg = np.array(estimate_background_color(rgba), dtype=np.int32)
     include_enclosed = _is_chroma_bg(bg)
     bg_mask = _background_mask(arr, bg, tolerance, include_enclosed=include_enclosed)
-    if include_enclosed:
+    if _is_bright_chroma_bg(bg):
         fg = (arr[:, :, 3] >= 128) & ~bg_mask
         bg_mask = bg_mask | _chroma_fringe_mask(arr, bg, fg)
     if not bg_mask.any():

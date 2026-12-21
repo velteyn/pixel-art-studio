@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pixel_studio.gui.error_handler import show_error, show_warning
+from pixel_studio.gui.image_utils import pil_to_qimage
 from pixel_studio.gui.preview_widget import PreviewWidget
 
 log = logging.getLogger(__name__)
@@ -33,14 +34,7 @@ _RES_CUSTOM = 0
 
 
 def _pil_to_qimage(image) -> QImage:
-    if image.mode != "RGBA":
-        image = image.convert("RGBA")
-    return QImage(
-        image.tobytes("raw", "RGBA"),
-        image.width,
-        image.height,
-        QImage.Format.Format_RGBA8888,
-    ).copy()
+    return pil_to_qimage(image)
 
 
 class DetectScaleWorker(QThread):
@@ -458,8 +452,24 @@ class PixelizeDialog(QDialog):
         self._detect_worker.error.connect(self._on_detect_error)
         self._detect_worker.start()
 
+    def _wait_worker(self, attr: str) -> None:
+        worker = getattr(self, attr, None)
+        if worker is not None:
+            try:
+                if worker.isRunning():
+                    worker.wait(3000)
+            except RuntimeError:
+                pass
+        setattr(self, attr, None)
+
+    def done(self, result: int) -> None:
+        # Wait for running workers before the dialog can be destroyed.
+        self._wait_worker("_detect_worker")
+        self._wait_worker("_pixelize_worker")
+        super().done(result)
+
     def _on_detect_done(self, result) -> None:
-        self._detect_worker = None
+        self._wait_worker("_detect_worker")
         scale, rows = result
         self._detect_btn.setEnabled(True)
         self._convert_btn.setEnabled(True)
@@ -484,7 +494,7 @@ class PixelizeDialog(QDialog):
             self._resolution_combo.setCurrentIndex(idx)
 
     def _on_detect_error(self, msg: str) -> None:
-        self._detect_worker = None
+        self._wait_worker("_detect_worker")
         self._detect_btn.setEnabled(True)
         self._convert_btn.setEnabled(True)
         self._status_label.setText(f"Error: {msg}")
@@ -521,7 +531,7 @@ class PixelizeDialog(QDialog):
         self._pixelize_worker.start()
 
     def _on_convert_done(self, result) -> None:
-        self._pixelize_worker = None
+        self._wait_worker("_pixelize_worker")
         native_image, scale = result
         self._result_image = native_image
         self._result_preview.set_image(_pil_to_qimage(native_image))
@@ -551,7 +561,7 @@ class PixelizeDialog(QDialog):
         self._status_label.setText(status)
 
     def _on_convert_error(self, msg: str) -> None:
-        self._pixelize_worker = None
+        self._wait_worker("_pixelize_worker")
         self._convert_btn.setEnabled(True)
         self._detect_btn.setEnabled(True)
         self._status_label.setText(f"Error: {msg}")

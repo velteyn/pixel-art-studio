@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pixel_studio.gui.error_handler import show_error, show_warning
+from pixel_studio.gui.image_utils import pil_to_qimage
 from pixel_studio.gui.preview_widget import PreviewWidget
 
 
@@ -119,9 +120,7 @@ class SpriteSheetPanel(QWidget):
             from PIL import Image as PILImage
             import numpy as np
             self._packed_sheet = PILImage.open(output_path)
-            arr = np.array(self._packed_sheet)
-            qimg = QImage(arr.tobytes(), arr.shape[1], arr.shape[0], QImage.Format.Format_RGBA8888)
-            self._preview.set_image(qimg)
+            self._preview.set_image(pil_to_qimage(self._packed_sheet))
 
             w = columns * cell_size
             rows = (len(self._frames) + columns - 1) // columns

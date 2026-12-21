@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pixel_studio.gui.error_handler import show_error, show_warning
+from pixel_studio.gui.image_utils import pil_to_qimage
 from pixel_studio.gui.preview_widget import PreviewWidget
 from pixel_studio.pipeline.pose_asset_library import PoseRegistry
 from pixel_studio.pipeline.pose_gen import POSE_PRESETS
@@ -33,26 +34,52 @@ log = logging.getLogger(__name__)
 
 
 class SnapAllWorker(QThread):
-    """Pixel-snap all recovered frames in a background thread."""
+    """Pixelize all recovered frames in a background thread.
+
+    ``method`` selects the routine: ``"pixelize"`` (smart alpha-aware
+    pixelize, default) or ``"pitch"`` (classic pitch-based pixel snap).
+    """
     finished = pyqtSignal(object)
     error = pyqtSignal(str)
 
-    def __init__(self, recovered_frames, output_dir, k_colors: int = 32):
+    def __init__(self, recovered_frames, output_dir, k_colors: int = 32, method: str = "pixelize"):
         super().__init__()
         self._recovered_frames = recovered_frames
         self._output_dir = output_dir
         self._k_colors = k_colors
+        self._method = "pitch" if method == "pitch" else "pixelize"
 
     def run(self):
-        log.debug("[SnapAllWorker.run] START  thread=%s  k_colors=%d", threading.current_thread().name, self._k_colors)
+        log.debug("[SnapAllWorker.run] START  thread=%s  k_colors=%d  method=%s",
+                  threading.current_thread().name, self._k_colors, self._method)
         try:
-            from pixel_studio.pipeline.pixel_snap import pixel_snap_image
+            from PIL import Image
+            if self._method == "pitch":
+                from pixel_studio.pipeline.pixel_snap import pixel_snap_image
+            else:
+                from pixel_studio.pipeline.image_pixelize import (
+                    has_hard_grid,
+                    pixelize_image,
+                    remove_background,
+                )
+
             result = {}
             for action, frames in self._recovered_frames.items():
                 snapped_frames = []
                 for i, frame in enumerate(frames):
-                    log.debug("[SnapAllWorker.run] snapping %s frame %d", action, i)
-                    snapped = pixel_snap_image(frame, k_colors=self._k_colors, target_size=(256, 256))
+                    log.debug("[SnapAllWorker.run] pixelizing %s frame %d", action, i)
+                    if self._method == "pitch":
+                        snapped = pixel_snap_image(
+                            frame, k_colors=self._k_colors, target_size=(256, 256)
+                        )
+                    else:
+                        cleaned = remove_background(frame)
+                        already_pixel_art = has_hard_grid(cleaned.convert("RGB"))
+                        native, _scale = pixelize_image(
+                            cleaned, colors=self._k_colors,
+                            dither=not already_pixel_art,
+                        )
+                        snapped = native.resize((256, 256), Image.NEAREST)
                     out_dir = self._output_dir / action / "snapped"
                     out_dir.mkdir(parents=True, exist_ok=True)
                     snapped.save(out_dir / f"{action}_snapped_{i:03d}.png")
@@ -141,6 +168,7 @@ class AnimationPanel(QWidget):
         self._pose_boards: dict = {}
         self._recovered_frames: dict[str, list] = {}
         self._aligned_frames: dict[str, list] = {}
+        self._snap_method: str = "pixelize"
         self._workers: list[GenerateWorker] = []
 
         layout = QVBoxLayout(self)
@@ -244,7 +272,7 @@ class AnimationPanel(QWidget):
         self._recover_btn.setEnabled(False)
         btn_layout.addWidget(self._recover_btn)
 
-        self._snap_btn = QPushButton("Snap All Frames")
+        self._snap_btn = QPushButton("Pixelize All Frames")
         self._snap_btn.clicked.connect(self._on_snap_all)
         self._snap_btn.setEnabled(False)
         btn_layout.addWidget(self._snap_btn)
@@ -276,6 +304,11 @@ class AnimationPanel(QWidget):
     def set_controlnet_available(self, available: bool) -> None:
         self._controlnet_available = available
 
+    def set_snap_method(self, method: str) -> None:
+        self._snap_method = "pitch" if method == "pitch" else "pixelize"
+        label = "Classic Pitch Snap" if self._snap_method == "pitch" else "Smart Pixelize"
+        self._snap_btn.setToolTip(f"Pixelize all frames using {label}")
+
     def set_anchor(self, anchor_image) -> None:
         self._anchor_image = anchor_image
 
@@ -289,6 +322,12 @@ class AnimationPanel(QWidget):
     def _cleanup_worker(self, worker: GenerateWorker) -> None:
         log.debug("[AnimationPanel._cleanup_worker] cleaning QThread id=%s  (total before=%d)",
                   id(worker), len(self._workers))
+        # Wait for the QThread to actually stop before dropping the reference.
+        try:
+            if worker.isRunning():
+                worker.wait(2000)
+        except RuntimeError:
+            pass
         try:
             self._workers.remove(worker)
         except ValueError:
@@ -393,9 +432,12 @@ class AnimationPanel(QWidget):
             return
 
         self._set_action_buttons_enabled(False, False, False, False)
-        self._status_label.setText("Pixel snapping all frames... (this may take a moment)")
+        self._status_label.setText("Pixelizing all frames... (this may take a moment)")
 
-        worker = SnapAllWorker(self._recovered_frames, self._output_dir, k_colors=self._colors_spin.value())
+        worker = SnapAllWorker(
+            self._recovered_frames, self._output_dir,
+            k_colors=self._colors_spin.value(), method=self._snap_method,
+        )
         worker.finished.connect(self._on_snap_all_done)
         worker.error.connect(self._on_snap_all_error)
         self._track_worker(worker)
@@ -405,7 +447,7 @@ class AnimationPanel(QWidget):
         log.debug("[AnimationPanel._on_snap_all_done] CALLED")
         self._recovered_frames = snapped
         self._set_action_buttons_enabled(True, True, True, True)
-        self._status_label.setText("All frames snapped")
+        self._status_label.setText("All frames pixelized")
 
     def _on_snap_all_error(self, msg: str) -> None:
         log.debug("[AnimationPanel._on_snap_all_error] msg=%s", msg)
@@ -415,7 +457,7 @@ class AnimationPanel(QWidget):
             current = self._colors_spin.value()
             hint = f"\n\nHint: Try reducing Colors ({current} → {max(2, current // 2)}) or reducing image dimensions."
         self._status_label.setText(f"Error: {msg}")
-        show_error(self, "Pixel Snap Failed", msg + hint)
+        show_error(self, "Pixelize Failed", msg + hint)
 
     def _on_align(self) -> None:
         if not self._recovered_frames:
@@ -453,22 +495,14 @@ class AnimationPanel(QWidget):
         for action, frames in self._aligned_frames.items():
             for i, frame in enumerate(frames):
                 if text == f"{action}_aligned_{i:03d}":
-                    qimg = QImage(
-                        frame.tobytes("raw", "RGBA"),
-                        frame.width, frame.height,
-                        QImage.Format.Format_RGBA8888,
-                    )
+                    qimg = pil_to_qimage(frame)
                     self._preview.set_image(qimg)
                     return
 
     def _preview_board(self, action: str) -> None:
         if action in self._pose_boards:
             board = self._pose_boards[action]
-            qimg = QImage(
-                board.tobytes("raw", "RGBA"),
-                board.width, board.height,
-                QImage.Format.Format_RGBA8888,
-            )
+            qimg = pil_to_qimage(board)
             self._preview.set_image(qimg)
 
     def _on_error(self, msg: str) -> None:

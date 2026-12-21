@@ -6,7 +6,7 @@ AI-powered pixel art character generator and animator for 2D games. Generate a c
 
 Pixel Art Studio connects to a running **AUTOMATIC1111 WebUI** or **ComfyUI** instance and automates the full sprite creation pipeline:
 
-1. **Character Creator** — Type a description (e.g. "a knight in silver armor with a blue cape"), generate a front-facing anchor sprite, pixel-snap it to fix AI artifacts, then generate north/east/west directional variants using **Reference ControlNet** for identity consistency.
+1. **Character Creator** — Type a description (e.g. "a knight in silver armor with a blue cape"), optionally tick **Held item / weapon:** to allow a held prop (e.g. `m16 rifle`) in the anchor. Anchor generation mirrors the **Inzaniak pixel-art workflow**: concise prompt, portrait **384×768** first pass (`dpmpp_2m` + `karras`, 25 steps, CFG 7, LoRA weight 1.0), 2.5× Lanczos upscale + **img2img detail pass** (denoise 0.5), shrink to **480×960**, then **Pixelize Anchor** with a **16-color** palette. Unchecked **Held item / weapon:** means empty hands — weapon mentions in the description are ignored and weapon/holding terms go in the negative prompt. Then generate north/east/west directional variants at the anchor's resolution: a concise side-profile prompt redrawn at high img2img strength (0.95) and mirrored horizontally for the opposite direction (east faces screen-right, west screen-left), plus a back view (`from behind, back view`) at strength 0.80. The transparent anchor is flattened onto `#00FF00` first so VAEEncode sees green, not black. Pressing Generate again with Seed = Random draws a fresh seed every time (also on ComfyUI).
 
 2. **Animation Studio** — Select animation actions (idle, walk, run, attack, hurt, jump, death, shoot, slash), generate pose boards using **triple-ControlNet** (OpenPose + Depth + Reference), extract individual frames via chroma-key masking, pixel-snap every frame, and align them using foot-baseline anchoring.
 
@@ -28,17 +28,21 @@ Every generation step uses up to 3 ControlNet units for maximum consistency:
 
 Frame 1 uses OpenPose + Depth only. Frames 2+ add Reference ControlNet using frame 1 as the identity source.
 
+Both backends are driven purely through their REST APIs — the ComfyUI client builds the workflow graph in code and injects it via `POST /prompt` (no user workflow file needed): `LoraLoader` chain + `ControlNetLoader` / `ControlNetApplyAdvanced` nodes for OpenPose/Depth guides (the WebUI-only `reference_adain+attn` unit is skipped on ComfyUI; OpenPose + Depth still apply). **Seed = Random (`-1`) is resolved to a fresh random seed for every ComfyUI request** (previously `-1` became literal seed `0`, so every click returned the same image). Pixel art post-processing runs locally after download. Anchor generation uses a concise prompt (inside SD1.5's 77-token CLIP window) and the two-pass Inzaniak-style detail upscale.
+
 ### Pixelize AI Image Pipeline
 
 AI-generated "pixel art" is often blurred pseudo-pixel-art with no true grid. `image_pixelize.py` converts it to real pixel art:
 
 1. **Grid periodicity check** — detect whether a hard nearest-neighbor grid exists
-2. **Scale sweep** — for candidate scales (2–16): BOX downscale → palette quantize → NEAREST upscale → measure correlation with the source; pick the largest scale whose correlation stays ≥ 0.92 (detail-preserving: chunkiest pixels that still preserve the art; each resolution in the dropdown shows its fidelity %)
+2. **Scale sweep** — for candidate scales (2–16): BOX downscale → palette quantize → NEAREST upscale → measure correlation with the source; pick the largest scale on the high-fidelity plateau (correlation within 0.005 of the best, ≥ 0.92) so harmonic multiples (e.g. 16× on an 8px grid) can't blur real pixels away; each resolution in the dropdown shows its fidelity %
 3. **Alpha-aware convert** — per-cell opaque coverage threshold (≥50%) gives binary alpha (0 or 255, no semi-transparent pixels); each cell color averages **opaque pixels only**; palette built from opaque cells only (no background/transparent pollution). Sizing is either an integer `scale` (atom size) or an exact `target_size=(width, height)` in pixels (BOX/area resampling for any resolution). Auto-detect is detail-preserving: it picks the largest scale with ≥ 92% reconstruction correlation (e.g. scale 2 → 746×320 on blurred AI art instead of scale 4)
 4. **Dither, flag & upscale** — optional ordered 4×4 Bayer dithering between the two nearest palette colors for in-between/shadow tones; optional fuchsia `#FF00FF` flagging of high-error pixels for manual fixes in Pixelorama; optional **Upscale ×N** (nearest-neighbor) turns each pixel into an N×N square block for a larger canvas (e.g. 156×156 at 4× → 624×624) without changing the art
-5. **Clean background** — `remove_background` strips uniform/chroma backgrounds on the *source* before quantization (so background colors don't steal palette slots); border-connected for neutral gray backgrounds, plus enclosed pockets and hue-matched anti-aliased fringe pixels for saturated chroma keys (e.g. lime green); skipped automatically when the border is already transparent
+5. **Clean background** — `remove_background` strips uniform/chroma backgrounds on the *source* before quantization (so background colors don't steal palette slots); border-connected for neutral/ordinary backgrounds, plus enclosed pockets (strict tolerance) and bottom-band shadow mats (border-connected darkened background pixels in the bottom 25% only, so green clothes above are never flooded) for saturated backgrounds, plus hue-matched anti-aliased fringe pixels only for **bright saturated chroma keys** (max channel ≥ 200, chroma ≥ 80, e.g. lime `#00FF00`) so green-clad characters on dark green backgrounds are never eaten; skipped automatically when the border is already transparent
 
 Accessible from **Tools → Pixelize AI Image...**; the **Resolution** dropdown lists the ideal resolutions for the loaded image (integer atom scale → perfect square pixels) with fidelity %, plus **Auto-detect** and **Custom (W × H)** (with aspect-ratio lock and a warning when the custom size gives a non-integer scale, i.e. uneven blocks). Palette size configurable, dither, flag, upscale options, side-by-side preview and save.
+
+**Character Creator → Pixelize Anchor** and **Animation Studio → Pixelize All Frames** use this smart pixelize by default (background cleanup, scale detection, palette from opaque cells, binary alpha). The classic pitch-based `pixel_snap` is still available: **Settings → Pixelize Routine → Classic Pitch Snap** (or **Smart Pixelize (AI Image)**, the default).
 
 ### Mixel Fix Pipeline
 
@@ -133,7 +137,7 @@ Negative: `modern, recent, anime, illustration, cartoon, graphic, text, painting
 3. **Avoid artist tags** — Artist names (e.g. `by Greg Rutkowski`) cause smoothing that kills pixels
 4. **Use restrictive constraints** — `chunky pixels, limited palette, dark outline clusters, readable silhouette`
 5. **Lock the palette** — 16 colors (`SWEETIE-16`, `PICO-8`) or 32 colors work best for retro sprites
-6. **Generate at native res** — SD1.5 at 512×512, SDXL at 1024×1024, then pixel-snap down
+6. **Generate at native res** — SD1.5 at ~512px pixel budget (portrait 384×768 for full-body characters, `dpmpp_2m` + `karras`, CFG 7, 25 steps; GUI defaults), SDXL at 1024×1024, then upscale/refine and pixel-snap down. Generating SD1.5 at 1024×1024 ignores the prompt and duplicates/uglifies figures.
 7. **Fix your seed** — Use the same seed across all poses to maintain character consistency
 
 ## Installation
@@ -194,7 +198,7 @@ python -m pixel_studio
 2. Select your backend type (SD WebUI or ComfyUI)
 3. Enter the URL (default: `http://127.0.0.1:7860` for WebUI, `http://127.0.0.1:8188` for ComfyUI)
 4. Click **Test Connection** — you should see "Connected"
-5. Go to the **Character Creator** tab, type a character description, and click **Generate Anchor**
+5. Go to the **Character Creator** tab, type a character description, and click **Generate Anchor** (defaults: 384×768 first pass → 480×960 two-pass detail, `dpmpp_2m` + `karras`, 25 steps, CFG 7, 16 colors, LoRA weight 1.0 — Inzaniak-style; if the character holds a weapon/prop, tick **Held item / weapon:** and type it, e.g. `m16 rifle`; unchecked = empty hands)
 
 ### Workflow
 
@@ -259,7 +263,7 @@ pytest tests/ -v
 
 ### Test Coverage
 
-353 tests across 20 test files covering:
+404 tests across 20 test files covering:
 
 | Module | What's Tested |
 |--------|---------------|
@@ -271,7 +275,7 @@ pytest tests/ -v
 | `test_pixel_snap.py` | K-means quantize, edge gradient, pitch estimation, chroma |
 | `test_image_pixelize.py` | Grid periodicity, scale detection, alpha-binary conversion, dithering, flagging, border-connected cleanup |
 | `test_character_gen.py` | Prompt templates, anchor generation (mocked backend) |
-| `test_direction_gen.py` | Direction prompts, generation, ControlNet Reference (mocked backend) |
+| `test_direction_gen.py` | Direction prompts, side mirroring, back view, green compositing, ControlNet Reference (mocked backend) |
 | `test_pose_gen.py` | All 9 presets, pose board generation, ControlNet triple-unit (mocked backend) |
 | `test_controlnet_engine.py` | Unit builders, reference processing, availability check (17 tests) |
 | `test_pose_asset_library.py` | Registry scanning, frame lookup, placeholder generation (18 tests) |
@@ -309,7 +313,7 @@ pixel-art-studio/
 │   │   ├── pixel_snap.py        # K-means + edge gradient pixel snap
 │   │   ├── image_pixelize.py    # Scale detection + pixelize AI images + background cleanup
 │   │   ├── character_gen.py     # South anchor generation
-│   │   ├── direction_gen.py     # NSEW directional variants (with Reference ControlNet)
+│   │   ├── direction_gen.py     # NSEW directional variants (side redraw + mirror, back view)
 │   │   ├── pose_gen.py          # Pose board generation (with triple-ControlNet)
 │   │   ├── controlnet_engine.py # Triple-ControlNet payload builder + reference processing
 │   │   ├── pose_asset_library.py # Pose frame registry + placeholder generation
@@ -324,12 +328,14 @@ pixel-art-studio/
 │       ├── animation_panel.py   # Tab 2: Animation Studio
 │       ├── spritesheet_panel.py # Tab 3: Sprite Sheet Builder
 │       ├── preview_widget.py    # Image preview canvas
+│       ├── image_utils.py       # Safe PIL → QImage conversion (copies pixels)
+│       ├── lora_selector.py     # Searchable multi-select LoRA list (weight 1.0)
 │       ├── settings_dialog.py   # Backend connection settings
 │       ├── import_poses_dialog.py # Import Poses tool (sprite sheets + anim_workshop)
 │       ├── pixelize_dialog.py   # Tools → Pixelize AI Image dialog
 │       ├── palette.py           # Dark theme colors + stylesheet
 │       └── error_handler.py     # Error/warning message boxes
-├── tests/                       # 311 tests
+├── tests/                       # 404 tests
 ├── install.bat                  # Windows installer
 ├── run.bat                      # Windows launcher
 ├── pyproject.toml               # Project metadata
@@ -340,18 +346,22 @@ pixel-art-studio/
 ## Architecture
 
 ```
-Text Description ──→ SD API (txt2img) ──→ Raw Anchor Image
-                                               │
-                                          Pixel Snap (K-means + edge gradient)
-                                               │
-                                          Snapped Anchor
-                                               │
-                                    ┌──────────┼──────────┐
-                                    │          │          │
-                                 East       West       North
-                              (img2img    (img2img    (img2img
-                              + Reference  + Reference  + Reference
-                              ControlNet)  ControlNet)  ControlNet)
+Text Description + optional held item + LoRA 1.0
+        │
+        ▼
+SD API txt2img 384x768 (concise prompt, dpmpp_2m + karras, 25 steps, CFG 7)
+        │
+        ▼
+Lanczos 2.5x → img2img detail pass (denoise 0.5, same seed) → 480x960 Raw Anchor
+        │
+        ▼
+Smart Pixelize Anchor (background cleanup, 16 colors, transparent) → Snapped Anchor
+        │
+        ├── side profile img2img (strength 0.95, green-composited input)
+        │       ├── West (faces screen-left) + East (horizontal mirror)
+        │       └── saved as west/east-anchor-raw.png
+        └── back view img2img (strength 0.80, from behind)
+                └── saved as north-anchor-raw.png
 
 Snapped Anchor + Pose Frames ──→ SD API (txt2img × N) ──→ Generated Frames
                                                                 │

@@ -26,6 +26,7 @@ from PyQt6.QtWidgets import (
 )
 
 from pixel_studio.gui.error_handler import show_error, show_warning
+from pixel_studio.gui.image_utils import pil_to_qimage
 from pixel_studio.gui.preview_widget import PreviewWidget
 
 log = logging.getLogger(__name__)
@@ -306,8 +307,24 @@ class ImportPosesDialog(QDialog):
         self._worker.error.connect(self._on_detect_error)
         self._worker.start()
 
+    def _wait_worker(self, attr: str) -> None:
+        worker = getattr(self, attr, None)
+        if worker is not None:
+            try:
+                if worker.isRunning():
+                    worker.wait(3000)
+            except RuntimeError:
+                pass
+        setattr(self, attr, None)
+
+    def done(self, result: int) -> None:
+        # Wait for any running worker before the dialog can be destroyed.
+        self._wait_worker("_worker")
+        self._wait_worker("_aw_worker")
+        super().done(result)
+
     def _on_detect_done(self, result) -> None:
-        self._worker = None
+        self._wait_worker("_worker")
         op_frames, dp_frames = result
         self._op_frames = op_frames
         self._dp_frames = dp_frames
@@ -323,7 +340,7 @@ class ImportPosesDialog(QDialog):
                                    (f" + {len(dp_frames)} depth frames" if dp_frames else ""))
 
     def _on_detect_error(self, msg: str) -> None:
-        self._worker = None
+        self._wait_worker("_worker")
         self._detect_btn.setEnabled(True)
         self._status_label.setText(f"Error: {msg}")
         show_error(self, "Detection Failed", msg)
@@ -348,7 +365,7 @@ class ImportPosesDialog(QDialog):
         self._aw_worker.start()
 
     def _on_aw_detect_done(self, results: list) -> None:
-        self._aw_worker = None
+        self._wait_worker("_aw_worker")
         self._aw_results = results
 
         self._clear_preview()
@@ -367,7 +384,7 @@ class ImportPosesDialog(QDialog):
         self._status_label.setText(f"Found {len(results)} sprite sheets")
 
     def _on_aw_detect_error(self, msg: str) -> None:
-        self._aw_worker = None
+        self._wait_worker("_aw_worker")
         self._aw_detect_btn.setEnabled(True)
         self._status_label.setText(f"Error: {msg}")
         show_error(self, "Scan Failed", msg)
@@ -479,11 +496,7 @@ class ImportPosesDialog(QDialog):
         pw.setMinimumSize(120, 160)
         pw.setMaximumSize(200, 300)
 
-        qimg = QImage(
-            frame.tobytes("raw", "RGBA"),
-            frame.width, frame.height,
-            QImage.Format.Format_RGBA8888,
-        )
+        qimg = pil_to_qimage(frame)
         pw.set_image(qimg)
 
         lbl = QLabel(label)
@@ -507,14 +520,7 @@ class ImportPosesDialog(QDialog):
 
         try:
             img = Image.open(path)
-            if img.mode != "RGBA":
-                img = img.convert("RGBA")
-            qimg = QImage(
-                img.tobytes("raw", "RGBA"),
-                img.width, img.height,
-                QImage.Format.Format_RGBA8888,
-            )
-            pw.set_image(qimg)
+            pw.set_image(pil_to_qimage(img))
         except Exception:
             lbl_placeholder = QLabel("No preview")
             container_layout.addWidget(lbl_placeholder)

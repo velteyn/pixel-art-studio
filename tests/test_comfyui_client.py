@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from unittest.mock import AsyncMock, MagicMock, patch
 import io
 
@@ -190,11 +191,150 @@ class TestComfyUIWorkflow:
         assert wf["11"]["class_type"] == "CLIPSetLastLayer"
         assert wf["11"]["inputs"]["stop_at_clip_layer"] == -2
 
-    def test_txt2img_seed_random_becomes_zero(self, client: ComfyUIClient) -> None:
-        wf = client._build_txt2img_workflow(
+    def test_txt2img_seed_random_is_fresh_each_call(self, client: ComfyUIClient) -> None:
+        wf_a = client._build_txt2img_workflow(
             "prompt", "", None, 512, 512, 20, 7.0, -1, 1, None, None,
         )
-        assert wf["3"]["inputs"]["seed"] == 0
+        wf_b = client._build_txt2img_workflow(
+            "prompt", "", None, 512, 512, 20, 7.0, -1, 1, None, None,
+        )
+        seed_a = wf_a["3"]["inputs"]["seed"]
+        seed_b = wf_b["3"]["inputs"]["seed"]
+        assert 0 <= seed_a <= 0xFFFFFFFF
+        assert 0 <= seed_b <= 0xFFFFFFFF
+        assert seed_a != seed_b
+
+    def test_img2img_seed_random_is_fresh_each_call(self, client: ComfyUIClient) -> None:
+        wf_a = client._build_img2img_workflow(
+            "prompt", "neg", "img.png", 0.7, 512, 512, 20, 7.0, -1, None,
+        )
+        wf_b = client._build_img2img_workflow(
+            "prompt", "neg", "img.png", 0.7, 512, 512, 20, 7.0, -1, None,
+        )
+        assert wf_a["3"]["inputs"]["seed"] != wf_b["3"]["inputs"]["seed"]
+
+    def test_build_txt2img_workflow_with_loras(self, client: ComfyUIClient) -> None:
+        wf = client._build_txt2img_workflow(
+            "prompt", "neg", None, 512, 512, 20, 7.0, 42, 1,
+            [("a.safetensors", 0.8), ("b.safetensors", 0.5)], None,
+        )
+        assert wf["20"]["class_type"] == "LoraLoader"
+        assert wf["20"]["inputs"]["lora_name"] == "a.safetensors"
+        assert wf["20"]["inputs"]["model"] == ["4", 0]
+        assert wf["21"]["inputs"]["model"] == ["20", 0]
+        assert wf["21"]["inputs"]["clip"] == ["20", 1]
+        assert wf["3"]["inputs"]["model"] == ["21", 0]
+        assert wf["6"]["inputs"]["clip"] == ["21", 1]
+        assert wf["7"]["inputs"]["clip"] == ["21", 1]
+
+    def test_build_txt2img_workflow_with_controlnet(self, client: ComfyUIClient) -> None:
+        cn = [
+            {"image_name": "g1.png", "control_net_name": "control_v11p_sd15_openpose.pth", "strength": 1.0},
+            {"image_name": "g2.png", "control_net_name": "control_v11f1p_sd15_depth.pth", "strength": 0.4},
+        ]
+        wf = client._build_txt2img_workflow(
+            "prompt", "neg", None, 512, 512, 20, 7.0, 42, 1, None, cn,
+        )
+        assert wf["30"]["class_type"] == "LoadImage"
+        assert wf["30"]["inputs"]["image"] == "g1.png"
+        assert wf["40"]["class_type"] == "ControlNetLoader"
+        assert wf["40"]["inputs"]["control_net_name"] == "control_v11p_sd15_openpose.pth"
+        assert wf["50"]["class_type"] == "ControlNetApplyAdvanced"
+        assert wf["50"]["inputs"]["positive"] == ["6", 0]
+        assert wf["50"]["inputs"]["negative"] == ["7", 0]
+        assert wf["50"]["inputs"]["strength"] == 1.0
+        assert wf["51"]["inputs"]["positive"] == ["50", 0]
+        assert wf["51"]["inputs"]["negative"] == ["50", 1]
+        assert wf["51"]["inputs"]["strength"] == 0.4
+        assert wf["3"]["inputs"]["positive"] == ["51", 0]
+        assert wf["3"]["inputs"]["negative"] == ["51", 1]
+
+    def test_build_txt2img_workflow_loras_and_controlnet_combined(
+        self, client: ComfyUIClient
+    ) -> None:
+        cn = [{"image_name": "g1.png", "control_net_name": "control_v11p_sd15_openpose.pth", "strength": 1.0}]
+        wf = client._build_txt2img_workflow(
+            "prompt", "neg", None, 512, 512, 20, 7.0, 42, 1,
+            [("a.safetensors", 0.8)], cn, clip_skip=2,
+        )
+        assert wf["11"]["inputs"]["clip"] == ["20", 1]
+        assert wf["6"]["inputs"]["clip"] == ["11", 0]
+        assert wf["50"]["inputs"]["positive"] == ["6", 0]
+        assert wf["3"]["inputs"]["model"] == ["20", 0]
+        assert wf["3"]["inputs"]["positive"] == ["50", 0]
+
+    def test_build_img2img_workflow_with_controlnet(self, client: ComfyUIClient) -> None:
+        cn = [{"image_name": "g1.png", "control_net_name": "control_v11p_sd15_openpose.pth", "strength": 1.0}]
+        wf = client._build_img2img_workflow(
+            "prompt", "neg", "init.png", 0.45, 512, 512, 20, 7.0, 42, None,
+            controlnet=cn,
+        )
+        assert "50" in wf
+        assert wf["50"]["class_type"] == "ControlNetApplyAdvanced"
+        assert wf["3"]["inputs"]["positive"] == ["50", 0]
+        assert wf["3"]["inputs"]["latent_image"] == ["10", 0]
+
+
+class TestComfyUIControlNetAndLoras:
+    @pytest.mark.asyncio
+    async def test_prepare_controlnet_uploads_and_maps_names(
+        self, client: ComfyUIClient
+    ) -> None:
+        await client.connect("http://127.0.0.1:8188")
+        img = Image.new("RGBA", (8, 8), (255, 0, 0, 255))
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        b64 = base64.b64encode(buf.getvalue()).decode()
+
+        units = [
+            {"enabled": True, "image": b64, "module": "none",
+             "model": "control_v11p_sd15_openpose", "weight": 1.0},
+            {"enabled": True, "image": b64, "module": "reference_adain+attn",
+             "model": "None", "weight": 0.8},
+            {"enabled": False, "image": b64, "module": "none",
+             "model": "control_v11f1p_sd15_depth", "weight": 0.4},
+            {"enabled": True, "image": b64, "module": "none",
+             "model": "control_v11f1p_sd15_depth.pth", "weight": 0.4},
+        ]
+        with patch.object(client, "upload_image", new_callable=AsyncMock) as mock_up:
+            mock_up.return_value = "uploaded.png"
+            prepared = await client._prepare_controlnet(units)
+        assert len(prepared) == 2
+        assert prepared[0]["control_net_name"] == "control_v11p_sd15_openpose.pth"
+        assert prepared[0]["image_name"] == "uploaded.png"
+        assert prepared[0]["strength"] == 1.0
+        assert prepared[1]["control_net_name"] == "control_v11f1p_sd15_depth.pth"
+        assert mock_up.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_txt2img_injects_loras_and_controlnet_into_workflow(
+        self, client: ComfyUIClient
+    ) -> None:
+        await client.connect("http://127.0.0.1:8188")
+        img = Image.new("RGBA", (8, 8), (255, 0, 0, 255))
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        b64 = base64.b64encode(buf.getvalue()).decode()
+        units = [
+            {"enabled": True, "image": b64, "module": "none",
+             "model": "control_v11p_sd15_openpose", "weight": 1.0},
+            {"enabled": True, "image": b64, "module": "reference_adain+attn",
+             "model": "None", "weight": 0.8},
+        ]
+        with patch.object(client, "upload_image", new_callable=AsyncMock) as mock_up, \
+             patch.object(client, "_run_workflow", new_callable=AsyncMock) as mock_run:
+            mock_up.return_value = "cn.png"
+            mock_run.return_value = ImageResult(images=[])
+            await client.txt2img(
+                "prompt", "neg", checkpoint="aziibpixelmix_v10.safetensors",
+                loras=[("pixel-art.safetensors", 0.8)], controlnet=units,
+            )
+            wf = mock_run.call_args[0][0]
+        assert wf["20"]["class_type"] == "LoraLoader"
+        assert wf["50"]["class_type"] == "ControlNetApplyAdvanced"
+        assert wf["3"]["inputs"]["model"] == ["20", 0]
+        assert wf["3"]["inputs"]["positive"] == ["50", 0]
+        assert mock_up.await_count == 1  # reference unit is skipped (not uploaded)
 
 
 class TestComfyUIRunWorkflow:

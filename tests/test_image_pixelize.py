@@ -70,6 +70,11 @@ class TestDetectPixelScale:
         assert scale == 4
         assert len(rows) > 0
 
+    def test_plateau_rejects_harmonic_multiple(self) -> None:
+        img = _upscaled_pixel_art(scale=4)
+        scale, rows = detect_pixel_scale(img, colors=4, min_scale=2, max_scale=16)
+        assert scale == 4
+
     def test_rows_have_expected_fields(self) -> None:
         img = _upscaled_pixel_art(scale=3)
         _scale, rows = detect_pixel_scale(img, colors=4, min_scale=2, max_scale=8)
@@ -422,6 +427,47 @@ class TestRemoveBackground:
 
         result = remove_background(img)
         assert np.array_equal(np.asarray(result), np.asarray(img))
+
+    def test_dark_green_bg_does_not_erode_green_character_fringe(self) -> None:
+        img = Image.new("RGBA", (32, 32), (36, 134, 30, 255))
+        arr = np.array(img)
+        arr[10:22, 10:22] = [60, 180, 25, 255]   # greenish character facing dark green bg
+        arr[15, 15] = [220, 30, 30, 255]
+        img = Image.fromarray(arr, "RGBA")
+
+        result = remove_background(img, tolerance=20)
+        out = np.array(result)
+        assert out[0, 0, 3] == 0        # dark green background removed
+        assert out[10, 10, 3] == 255     # character edge NOT fringe-eroded
+        assert out[15, 15, 3] == 255
+
+    def test_border_connected_shadow_removed_on_saturated_bg(self) -> None:
+        img = Image.new("RGBA", (40, 40), (23, 124, 7, 255))
+        arr = np.array(img)
+        arr[8:32, 8:32] = [80, 60, 40, 255]       # character body
+        arr[16:24, 12:18] = [53, 116, 0, 255]     # greenish uniform detail
+        arr[32:36, 8:32] = [0, 74, 8, 255]        # dark green ground shadow
+        img = Image.fromarray(arr, "RGBA")
+
+        result = remove_background(img, tolerance=30)
+        out = np.array(result)
+        assert out[34, 20, 3] == 0        # ground shadow removed
+        assert out[5, 5, 3] == 0          # background removed
+        assert out[20, 20, 3] == 255      # body kept
+        assert out[20, 15, 3] == 255      # green uniform detail kept
+
+    def test_enclosed_bg_pockets_removed_for_saturated_dark_bg(self) -> None:
+        img = Image.new("RGBA", (40, 40), (30, 126, 19, 255))
+        arr = np.array(img)
+        arr[8:32, 8:32] = [80, 60, 40, 255]      # character body
+        arr[16:24, 16:24] = [30, 126, 19, 255]   # enclosed background pocket
+        img = Image.fromarray(arr, "RGBA")
+
+        result = remove_background(img, tolerance=30)
+        out = np.array(result)
+        assert out[0, 0, 3] == 0         # outer background removed
+        assert out[20, 20, 3] == 0       # enclosed pocket removed
+        assert out[10, 10, 3] == 255     # character preserved
 
     def test_chroma_fringe_pixels_are_removed(self) -> None:
         img = Image.new("RGBA", (32, 32), (0, 250, 10, 255))

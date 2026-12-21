@@ -12,7 +12,11 @@ The system SHALL detect whether an image contains a hard nearest-neighbor pixel 
 - **THEN** it SHALL return `True`
 
 ### Requirement: Pixel atom scale detection
-The system SHALL estimate the most plausible pixel atom size via a reconstruction sweep over candidate scales (default 2–16): BOX downscale → palette quantize → NEAREST upscale → luminance correlation with the source. It SHALL pick the largest scale whose correlation stays above threshold (default 0.92 — detail-preserving: e.g. scale 2 on blurred AI art where 0.85 picked 4), falling back to the best-correlation scale when none qualifies.
+The system SHALL estimate the most plausible pixel atom size via a reconstruction sweep over candidate scales (default 2–16): BOX downscale → palette quantize → NEAREST upscale → luminance correlation with the source. It SHALL pick the largest scale on the high-fidelity plateau (correlation within `plateau_tolerance` default 0.005 of the maximum, and at least `threshold` default 0.92 — prevents harmonic multiples like 16× on an 8px grid), falling back to the best-correlation scale when max correlation is below threshold.
+
+#### Scenario: Harmonic multiple rejected
+- **WHEN** an image with an 8px pixel grid has high correlation at both scale 8 and 16 (16 slightly lower)
+- **THEN** the plateau rule SHALL select scale 8, not the largest scale merely above the absolute threshold
 
 #### Scenario: Auto-detect scale
 - **WHEN** `detect_pixel_scale(image, colors=32, min_scale=2, max_scale=16, threshold=0.92)` is called
@@ -69,14 +73,26 @@ The system SHALL optionally clean the background after pixelization by estimatin
 - **WHEN** the image border is already mostly transparent (alpha < 128)
 - **THEN** `clean_background` SHALL return the image unchanged
 
-#### Scenario: Chroma background removes enclosed pockets
-- **WHEN** the estimated background is a saturated chroma color (max−min channel ≥ 60, e.g. lime green #00FF00)
-- **THEN** near-background components not connected to the border (enclosed pockets inside the silhouette) SHALL be removed too
-- **AND** anti-aliased fringe pixels adjacent to the background that still lean toward the background's dominant hue (same channel dominant by > 10) SHALL be removed too (up to 3 dilation rings)
+#### Scenario: Saturated background removes enclosed pockets and bottom shadow mat
+- **WHEN** the estimated background is a saturated color (max−min channel ≥ 40, e.g. dark/olive green)
+- **THEN** near-background components not connected to the border (enclosed pockets inside the silhouette) SHALL be removed too, using a strict tolerance (≤ 8) so similarly-colored character pixels are not touched
+- **AND** darkened background pixels in the bottom 25% band that are border-connected through background-like pixels SHALL be removed as a ground shadow mat (flood restricted to that band so green clothes above cannot be flooded)
 - **AND** neutral/gray backgrounds SHALL keep only border-connected removal (interior matching pixels preserved)
+- **AND** hue-matched anti-aliased fringe erosion SHALL only run for **bright** chroma keys (max channel ≥ 200, chroma ≥ 80, e.g. lime `#00FF00`), so green-uniformed characters on dark green backgrounds are preserved
+
+### Requirement: Pixelize routine selection (Settings menu)
+The menu bar SHALL provide a **Settings** menu with **Pixelize Routine** radio actions: **Smart Pixelize (AI Image)** (default, uses `image_pixelize` — background cleanup, scale detection, palette from opaque cells, binary alpha) and **Classic Pitch Snap** (uses the original `pixel_snap_image` pitch-based snap, which SHALL remain available). Character Creator's button SHALL be labeled "Pixelize Anchor"; Animation Studio's SHALL be labeled "Pixelize All Frames". Selecting a routine SHALL propagate to both panels. Smart mode SHALL preserve canvas sizes (anchor: source size; animation frames: 256×256).
+
+#### Scenario: Default routine
+- **WHEN** `MainWindow()` is created
+- **THEN** "Smart Pixelize (AI Image)" SHALL be checked and both panels' snap method SHALL be `pixelize`
+
+#### Scenario: Switch to classic
+- **WHEN** the user selects "Classic Pitch Snap"
+- **THEN** `SnapWorker`/`SnapAllWorker` SHALL call `pixel_snap_image` for subsequent pixelize actions
 
 ### Requirement: Source background removal
-The system SHALL provide `remove_background(image, tolerance=30)` to clear a uniform/chroma background on the **source** image before palette quantization. It estimates the background color from opaque border pixels; if there are no opaque border pixels (already transparent background) the image is returned unchanged. Saturated chroma backgrounds remove enclosed background pockets; the GUI worker SHALL call `remove_background` before `convert_to_pixel_art` when "Clean background" is enabled so background colors don't consume palette slots.
+The system SHALL provide `remove_background(image, tolerance=30)` to clear a uniform/chroma background on the **source** image before palette quantization. It estimates the background color from opaque border pixels; if there are no opaque border pixels (already transparent background) the image is returned unchanged. Saturated backgrounds remove enclosed background pockets and the border-connected bottom-band shadow mat; bright chroma keys also erode hue-matched fringe; the GUI worker SHALL call `remove_background` before `convert_to_pixel_art` when "Clean background" is enabled so background colors don't consume palette slots.
 
 #### Scenario: Chroma source cleaned before palette
 - **WHEN** the source has an opaque lime-green background and `remove_background` runs before `convert_to_pixel_art`

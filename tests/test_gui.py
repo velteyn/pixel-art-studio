@@ -88,6 +88,18 @@ class TestMainWindow:
         assert w._connect_btn.isEnabled()
         w.close()
 
+    def test_preview_ready_keeps_preview_visible_in_viewport(self) -> None:
+        w = MainWindow()
+        w.resize(1200, 800)
+        w.show()
+        _app.processEvents()
+        p = w._character_panel
+        w._on_preview_ready(p._raw_preview)
+        _app.processEvents()
+        assert not p._raw_preview.visibleRegion().isEmpty()
+        assert p._raw_preview.isVisible()
+        w.close()
+
 
 class TestCharacterPanel:
     def test_creation(self) -> None:
@@ -126,10 +138,27 @@ class TestCharacterPanel:
     def test_character_panel_defaults(self) -> None:
         p = CharacterPanel()
         assert p._clip_skip_spin.value() == 1
-        assert p._colors_spin.value() == 32
-        assert p._denoise_spin.value() == 0.45
-        assert p._width_spin.value() == 1024
-        assert p._height_spin.value() == 1024
+        assert p._colors_spin.value() == 16
+        assert p._denoise_spin.value() == 0.80
+        assert p._width_spin.value() == 384
+        assert p._height_spin.value() == 768
+        assert p._steps_spin.value() == 25
+        assert p._cfg_spin.value() == 7
+        assert p._sampler_combo.currentText() == "dpmpp_2m"
+
+    def test_anchor_generated_updates_preview_and_clears_old_snap(self) -> None:
+        from PIL import Image
+        p = CharacterPanel()
+        p._snapped_image = object()
+        emitted = []
+        p.preview_ready.connect(emitted.append)
+        image = Image.new("RGBA", (480, 960), (0, 255, 0, 255))
+        p._on_anchor_generated(image)
+        assert p._anchor_image is image
+        assert not p._raw_preview._label.pixmap().isNull()
+        assert p._snapped_preview._pixmap is None
+        assert not hasattr(p, "_snapped_image")
+        assert emitted == [p._raw_preview]
 
 
 class TestAnimationPanel:
@@ -177,6 +206,74 @@ class TestAnimationPanel:
         assert p._denoise_spin.value() == 0.70
         assert p._width_spin.value() == 2048
         assert p._height_spin.value() == 1536
+        assert p._snap_method == "pixelize"
+        assert p._snap_btn.text() == "Pixelize All Frames"
+
+    def test_character_panel_snap_defaults(self) -> None:
+        p = CharacterPanel()
+        assert p._snap_method == "pixelize"
+        assert p._snap_btn.text() == "Pixelize Anchor"
+        p.set_snap_method("pitch")
+        assert p._snap_method == "pitch"
+        p.set_snap_method("pixelize")
+        assert p._snap_method == "pixelize"
+
+    def test_held_item_checkbox_and_field(self) -> None:
+        p = CharacterPanel()
+        assert p._held_item_check.isChecked() is False
+        assert p._held_item_edit.isEnabled() is False
+        assert p._held_item_value() is None
+        p._held_item_check.setChecked(True)
+        assert p._held_item_edit.isEnabled() is True
+        p._held_item_edit.setText("m16 rifle")
+        assert p._held_item_value() == "m16 rifle"
+        p._held_item_check.setChecked(False)
+        assert p._held_item_edit.isEnabled() is False
+        assert p._held_item_value() is None
+
+
+class TestSettingsMenu:
+    def test_settings_menu_routine_default(self) -> None:
+        w = MainWindow()
+        settings = next(
+            (a for a in w.menuBar().actions() if "Settings" in a.text()), None
+        )
+        assert settings is not None
+        sub = next(
+            (a for a in settings.menu().actions() if "Pixelize Routine" in a.text()), None
+        )
+        assert sub is not None
+        assert "Smart Pixelize" in w._snap_smart_action.text()
+        assert w._snap_smart_action.isChecked() is True
+        assert w._snap_pitch_action.isChecked() is False
+        assert w._snap_method == "pixelize"
+        assert w._character_panel._snap_method == "pixelize"
+        assert w._animation_panel._snap_method == "pixelize"
+        w.close()
+
+    def test_switching_routine_updates_panels(self) -> None:
+        w = MainWindow()
+        w._snap_pitch_action.trigger()
+        assert w._snap_method == "pitch"
+        assert w._character_panel._snap_method == "pitch"
+        assert w._animation_panel._snap_method == "pitch"
+        assert w._snap_pitch_action.isChecked() is True
+        w._snap_smart_action.trigger()
+        assert w._snap_method == "pixelize"
+        assert w._character_panel._snap_method == "pixelize"
+        assert w._animation_panel._snap_method == "pixelize"
+        w.close()
+
+    def test_snap_workers_have_method(self) -> None:
+        from pixel_studio.gui.character_panel import SnapWorker
+        from pixel_studio.gui.animation_panel import SnapAllWorker
+
+        w1 = SnapWorker(None, k_colors=16, method="pitch")
+        assert w1._method == "pitch"
+        w2 = SnapAllWorker({}, "output", k_colors=16)
+        assert w2._method == "pixelize"
+        w3 = SnapAllWorker({}, "output", method="pitch")
+        assert w3._method == "pitch"
 
 
 class TestSpriteSheetPanel:
@@ -194,6 +291,26 @@ class TestPreviewWidget:
         from PyQt6.QtGui import QImage
         w = PreviewWidget()
         w.set_image(QImage())  # empty image, not None
+
+    def test_pil_to_qimage_owns_pixels(self) -> None:
+        import gc
+        from PIL import Image
+        from PyQt6.QtGui import QColor
+        from pixel_studio.gui.image_utils import pil_to_qimage
+        qimg = pil_to_qimage(Image.new("RGBA", (8, 8), (10, 20, 30, 255)))
+        gc.collect()
+        assert qimg.pixelColor(0, 0) == QColor(10, 20, 30, 255)
+        assert qimg.pixelColor(7, 7) == QColor(10, 20, 30, 255)
+
+    def test_anchor_preview_pixmap_has_pixels(self) -> None:
+        from PIL import Image
+        p = CharacterPanel()
+        image = Image.new("RGBA", (32, 64), (200, 30, 40, 255))
+        p._on_anchor_generated(image)
+        pm = p._raw_preview._label.pixmap()
+        assert not pm.isNull()
+        assert pm.toImage().pixelColor(0, 0).red() == 200
+        assert pm.toImage().pixelColor(0, 0).alpha() == 255
 
 
 class TestSettingsDialog:
@@ -354,6 +471,127 @@ class TestPixelizeDialog:
 
         w = PixelizeWorker("dummy.png", 4, 32, False, upscale=8)
         assert w._upscale == 8
+
+
+class TestLoraSelector:
+    def test_set_loras_and_empty_summary(self) -> None:
+        from pixel_studio.gui.lora_selector import LoraSelector
+
+        s = LoraSelector()
+        s.set_loras(["pixel-art-xl", "add-detail-xl", "arcaneStyle"])
+        assert s.list_widget.count() == 3
+        assert "Selected: none" in s._summary.text()
+        assert s.selected_loras() == []
+
+    def test_select_names_updates_summary_and_loras(self) -> None:
+        from pixel_studio.gui.lora_selector import LoraSelector
+
+        s = LoraSelector()
+        s.set_loras(["pixel-art-xl", "add-detail-xl", "arcaneStyle"])
+        s.select_names(["add-detail-xl", "arcaneStyle"])
+        assert "Selected (2):" in s._summary.text()
+        assert "add-detail-xl" in s._summary.text()
+        assert "arcaneStyle" in s._summary.text()
+        assert s.selected_loras() == [("add-detail-xl", 1.0), ("arcaneStyle", 1.0)]
+
+    def test_filter_hides_items_but_keeps_selection(self) -> None:
+        from pixel_studio.gui.lora_selector import LoraSelector
+
+        s = LoraSelector()
+        s.set_loras(["pixel-art-xl", "add-detail-xl", "arcaneStyle"])
+        s.select_names(["arcaneStyle"])
+        s._filter_edit.setText("detail")
+        visible = [
+            s.list_widget.item(i).text()
+            for i in range(s.list_widget.count())
+            if not s.list_widget.item(i).isHidden()
+        ]
+        assert visible == ["add-detail-xl"]
+        assert s.selected_names() == ["arcaneStyle"]
+
+    def test_set_loras_preserves_selection(self) -> None:
+        from pixel_studio.gui.lora_selector import LoraSelector
+
+        s = LoraSelector()
+        s.set_loras(["pixel-art-xl", "add-detail-xl"])
+        s.select_names(["pixel-art-xl"])
+        s.set_loras(["pixel-art-xl", "add-detail-xl", "arcaneStyle"])
+        assert s.selected_names() == ["pixel-art-xl"]
+
+    def test_character_panel_uses_lora_selector(self) -> None:
+        from pixel_studio.gui.character_panel import CharacterPanel
+
+        p = CharacterPanel()
+        assert hasattr(p, "_lora_selector")
+        assert p._loras_list is p._lora_selector.list_widget
+
+
+class TestWorkerLifetime:
+    class _Spy:
+        def __init__(self) -> None:
+            self.waited = False
+            self.running = True
+
+        def isRunning(self) -> bool:
+            return self.running
+
+        def wait(self, _ms: int = 0) -> bool:
+            self.waited = True
+            self.running = False
+            return True
+
+    def test_settings_dialog_done_waits_for_worker(self) -> None:
+        from pixel_studio.gui.settings_dialog import SettingsDialog
+
+        d = SettingsDialog()
+        spy = self._Spy()
+        d._worker = spy
+        d.accept()
+        assert spy.waited is True
+
+    def test_pixelize_dialog_done_waits_for_worker(self) -> None:
+        from pixel_studio.gui.pixelize_dialog import PixelizeDialog
+
+        d = PixelizeDialog()
+        spy = self._Spy()
+        d._pixelize_worker = spy
+        d.reject()
+        assert spy.waited is True
+
+    def test_import_poses_dialog_done_waits_for_worker(self) -> None:
+        from pixel_studio.gui.import_poses_dialog import ImportPosesDialog
+
+        d = ImportPosesDialog()
+        spy = self._Spy()
+        d._worker = spy
+        d.accept()
+        assert spy.waited is True
+
+    def test_main_window_connect_finished_waits_before_clearing(self) -> None:
+        import pixel_studio.gui.main_window as mw
+
+        w = MainWindow()
+        spy = self._Spy()
+        w._connect_worker = spy
+        orig = mw.show_error
+        mw.show_error = lambda *a, **k: None
+        try:
+            w._on_connect_finished(False, "Connection failed")
+        finally:
+            mw.show_error = orig
+        assert spy.waited is True
+        assert w._connect_worker is None
+        w.close()
+
+    def test_cleanup_worker_waits_before_removing(self) -> None:
+        from pixel_studio.gui.character_panel import CharacterPanel
+
+        p = CharacterPanel()
+        spy = self._Spy()
+        p._workers.append(spy)
+        p._cleanup_worker(spy)
+        assert spy.waited is True
+        assert spy not in p._workers
 
 
 class TestImportPosesDialog:

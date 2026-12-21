@@ -248,8 +248,8 @@ src/pixel_studio/
 ├── pipeline/
 │   ├── pixel_snap.py        # Pure Python pixel snap (K-means + edge gradient)
 │   ├── image_pixelize.py    # Scale detection + pixelize AI images + background cleanup
-│   ├── character_gen.py     # South anchor generation (prompt template)
-│   ├── direction_gen.py     # NSEW directional variants (img2img + Reference ControlNet)
+│   ├── character_gen.py     # South anchor generation (Inzaniak-style 2-pass, concise prompts, empty-hands rule)
+│   ├── direction_gen.py     # NSEW directional variants (side profile + mirror, back view, green-composited input)
 │   ├── pose_gen.py          # Pose board generation (triple-ControlNet, per-frame)
 │   ├── controlnet_engine.py # Triple-ControlNet payload builders + reference processing
 │   ├── pose_asset_library.py # Pose frame registry + placeholder generation
@@ -259,11 +259,13 @@ src/pixel_studio/
 │   ├── frame_align.py       # Foot-baseline anchoring
 │   └── spritesheet.py       # Sheet packing + manifest.json + GIF preview
 └── gui/
-    ├── main_window.py       # Main window with 3 tabs + Tools menu
-    ├── character_panel.py   # Tab 1: Character Creator (4 direction previews)
+    ├── main_window.py       # Main window with 3 tabs + Tools/Settings menus + auto-scroll to preview
+    ├── character_panel.py   # Tab 1: Character Creator (scrollable controls left, always-visible previews right)
     ├── animation_panel.py   # Tab 2: Animation Studio (9 action presets)
     ├── spritesheet_panel.py # Tab 3: Sprite Sheet Builder
     ├── preview_widget.py    # Image preview canvas
+    ├── image_utils.py       # Safe PIL → QImage conversion (owns copied pixels, fixes blank previews)
+    ├── lora_selector.py     # Searchable multi-select LoRA list (weight 1.0) with selection summary
     ├── settings_dialog.py   # Backend connection settings
     ├── import_poses_dialog.py # Import Poses tool (sprite sheets + anim_workshop)
     ├── pixelize_dialog.py   # Tools → Pixelize AI Image dialog
@@ -275,9 +277,13 @@ src/pixel_studio/
 
 ```
 1. Character Creator Tab
-   Text description → SD API (txt2img) → Raw anchor image
-   → Pixel Snap → Snapped anchor
-   → SD API (img2img × 3 + Reference ControlNet) → NSEW directional anchors
+   Text description + optional Held item + LoRA (weight 1.0)
+   → SD API txt2img 384x768 (concise prompt, dpmpp_2m + karras, 25 steps, CFG 7)
+   → Lanczos 2.5x + img2img detail pass (denoise 0.5, same seed) → shrink 480x960 → Raw anchor
+   → Pixelize Anchor (smart pixelize, 16 colors, transparent bg) → Snapped anchor
+   → Generate Directions: green-composited anchor img2img
+       side profile (strength 0.95) → west/east via horizontal mirror
+       back view (strength 0.80, from behind) → north
 
 2. Animation Studio Tab
    Snapped anchor + selected actions + OpenPose/Depth frames
@@ -365,6 +371,12 @@ G:\Projects\SDiffusion\pixel-art-studio\.venv\Scripts\python.exe -m pixel_studio
 | Pose assets | Directory-based registry | Simple scanning, no manifest maintenance |
 | Mixel fix | Two-stage (local + extension) | Local works offline, extension adds dithering |
 | Import Poses | Dual mode (manual + anim_workshop) | Supports both sprite sheets and directory import |
+| Anchor quality | Inzaniak-style 2-pass (384×768 → 480×960), concise prompt, 16 colors | Long prompts exceeded SD1.5's 77-token CLIP window; square 512 forced chibi proportions; two-pass adds detail |
+| Random seeds | ComfyUI resolves `-1` to fresh 32-bit seed per request | `-1` previously became literal seed 0 (same image every click) |
+| Held item toggle | Empty-hands rule + strip description weapon mentions + negative terms | Unchecked toggle must give no item even if description mentions a weapon |
+| Directions | Side profile redraw (0.95) + mirror for E/W, back view (0.80), green-composited input | Low-denoise 3-call loop produced identical front views; transparency became black in VAEEncode |
+| Previews | Two-column Character Panel; `pil_to_qimage` copies pixels | QImage wrapping temporary bytes rendered blank on Windows; previews were below the fold |
+| Pixelize routine menu | Settings → Pixelize Routine (Smart default / Classic Pitch) | User choice of pipeline |
 
 ---
 
@@ -391,11 +403,9 @@ Structured experiments in `experiments/` testing hypotheses about the generation
 
 ## Known Issues / TODO
 
-1. **Settings dialog async test** — `_test_connection` is async but connected to a sync Qt signal. Needs `QThread` wrapper or `asyncqt` integration.
-2. **Character panel refresh** — `_refresh_models` is async, needs same treatment.
-3. **No walk cycle via video generation** — The ai-pixel-snapped project notes that walk cycles work better with image-to-video (WAN 2.0 / SeedDance). Current implementation generates walk as still frames.
-4. **Output directory** — Default `output/` relative to CWD, should be configurable via settings.
-5. **GUI ControlNet weight sliders** — Tasks 8.1-8.6 marked complete but actual GUI slider widgets not yet wired (planned for next iteration).
+1. **No walk cycle via video generation** — The ai-pixel-snapped project notes that walk cycles work better with image-to-video (WAN 2.0 / SeedDance). Current implementation generates walk as still frames.
+2. **Output directory** — Default `output/` relative to CWD, should be configurable via settings.
+3. **GUI ControlNet weight sliders** — Tasks 8.1-8.6 marked complete but actual GUI slider widgets not yet wired (planned for next iteration).
 
 ---
 

@@ -156,6 +156,7 @@ class WebUIClient(BackEnd):
         controlnet: list[dict[str, Any]] | None = None,
         sampler_name: str = "euler",
         clip_skip: int = 1,
+        scheduler: str = "normal",
     ) -> ImageResult:
         if checkpoint:
             await self.switch_checkpoint(checkpoint)
@@ -225,6 +226,7 @@ class WebUIClient(BackEnd):
         controlnet: list[dict[str, Any]] | None = None,
         sampler_name: str = "euler",
         clip_skip: int = 1,
+        scheduler: str = "normal",
     ) -> ImageResult:
         if checkpoint:
             await self.switch_checkpoint(checkpoint)

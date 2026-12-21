@@ -6,7 +6,7 @@ import threading
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, QEventLoop, QTimer
-from PyQt6.QtGui import QCloseEvent, QAction
+from PyQt6.QtGui import QCloseEvent, QAction, QActionGroup
 from PyQt6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -97,6 +97,8 @@ class MainWindow(QMainWindow):
         self._backend_url: str = ""
         self._backend_type: str = "sd-webui"
         self._connect_worker: ConnectWorker | None = None
+        self._controlnet_worker = None
+        self._snap_method: str = "pixelize"
 
         self._setup_menu()
 
@@ -131,12 +133,14 @@ class MainWindow(QMainWindow):
         self._tabs.addTab(self._spritesheet_panel, "Sprite Sheet Builder")
 
         self._character_panel.character_generated.connect(self._on_character_generated)
+        self._character_panel.preview_ready.connect(self._on_preview_ready)
         self._animation_panel.frames_ready.connect(self._on_frames_ready)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._scroll = scroll
 
         scroll_content = QWidget()
         scroll.setWidget(scroll_content)
@@ -151,6 +155,8 @@ class MainWindow(QMainWindow):
         self._status_bar = QStatusBar()
         self.setStatusBar(self._status_bar)
         self._status_bar.showMessage("Ready")
+        self._character_panel.set_snap_method(self._snap_method)
+        self._animation_panel.set_snap_method(self._snap_method)
         log.debug("[MainWindow.__init__] DONE")
 
     def _setup_menu(self) -> None:
@@ -166,6 +172,43 @@ class MainWindow(QMainWindow):
         pixelize_action.setStatusTip("Convert a blurry AI-generated image into real pixel art")
         pixelize_action.triggered.connect(self._on_pixelize_image)
         tools_menu.addAction(pixelize_action)
+
+        settings_menu = menu_bar.addMenu("&Settings")
+        routine_menu = settings_menu.addMenu("Pixelize Routine")
+        self._snap_group = QActionGroup(self)
+        self._snap_group.setExclusive(True)
+
+        self._snap_smart_action = QAction("Smart Pixelize (AI Image)", self, checkable=True)
+        self._snap_smart_action.setStatusTip(
+            "Alpha-aware pixelize: background cleanup, scale detection, palette from opaque cells"
+        )
+        self._snap_smart_action.setChecked(True)
+        self._snap_smart_action.triggered.connect(lambda: self._set_snap_method("pixelize"))
+        self._snap_group.addAction(self._snap_smart_action)
+        routine_menu.addAction(self._snap_smart_action)
+
+        self._snap_pitch_action = QAction("Classic Pitch Snap", self, checkable=True)
+        self._snap_pitch_action.setStatusTip(
+            "Classic pitch-based pixel snap: k-means quantize + edge-gradient pitch estimation"
+        )
+        self._snap_pitch_action.triggered.connect(lambda: self._set_snap_method("pitch"))
+        self._snap_group.addAction(self._snap_pitch_action)
+        routine_menu.addAction(self._snap_pitch_action)
+
+    def _on_preview_ready(self, widget) -> None:
+        """Scroll the GUI so a freshly generated preview is actually visible."""
+        self._scroll.ensureWidgetVisible(widget, 20, 20)
+        QTimer.singleShot(0, lambda w=widget: self._scroll.ensureWidgetVisible(w, 20, 20))
+
+    def _set_snap_method(self, method: str) -> None:
+        self._snap_method = "pitch" if method == "pitch" else "pixelize"
+        if hasattr(self, "_character_panel"):
+            self._character_panel.set_snap_method(self._snap_method)
+        if hasattr(self, "_animation_panel"):
+            self._animation_panel.set_snap_method(self._snap_method)
+        if hasattr(self, "_status_bar"):
+            label = "Classic Pitch Snap" if self._snap_method == "pitch" else "Smart Pixelize"
+            self._status_bar.showMessage(f"Pixelize routine: {label}")
 
     def _on_import_poses(self) -> None:
         from pixel_studio.gui.import_poses_dialog import ImportPosesDialog
@@ -209,6 +252,11 @@ class MainWindow(QMainWindow):
                   ok, message, id(self._connect_worker) if self._connect_worker else "None")
         log.debug("[MainWindow._on_connect_finished] worker.isRunning()=%s",
                   self._connect_worker.isRunning() if self._connect_worker else "N/A")
+        # The custom finished signal is emitted from inside run() before the
+        # thread returns. Wait for the thread to actually finish before
+        # dropping our reference (destroying a running QThread aborts the app).
+        if self._connect_worker is not None:
+            self._connect_worker.wait(2000)
         log.debug("[MainWindow._on_connect_finished] setting _connect_worker = None")
         self._connect_worker = None
         log.debug("[MainWindow._on_connect_finished] _connect_worker is now None")
@@ -260,12 +308,21 @@ class MainWindow(QMainWindow):
                 self.finished.emit(available)
 
         check_worker = ControlNetCheckWorker(self._backend_type, self._backend_url)
-        check_worker.finished.connect(lambda available: (
-            self._character_panel.set_controlnet_available(available),
-            self._animation_panel.set_controlnet_available(available),
-            log.debug("[MainWindow._check_controlnet] ControlNet %s", "available" if available else "not available"),
-        ))
+        self._controlnet_worker = check_worker
+        check_worker.finished.connect(self._on_controlnet_checked)
         check_worker.start()
+
+    def _on_controlnet_checked(self, available: bool) -> None:
+        worker = self._controlnet_worker
+        if worker is not None:
+            worker.wait(2000)
+        self._controlnet_worker = None
+        self._character_panel.set_controlnet_available(available)
+        self._animation_panel.set_controlnet_available(available)
+        log.debug(
+            "[MainWindow._check_controlnet] ControlNet %s",
+            "available" if available else "not available",
+        )
 
     def _on_character_generated(self, anchor_image) -> None:
         self._animation_panel.set_anchor(anchor_image)
@@ -287,6 +344,8 @@ class MainWindow(QMainWindow):
         if self._connect_worker is not None and self._connect_worker.isRunning():
             log.debug("[MainWindow.closeEvent] _connect_worker is RUNNING, adding to wait list")
             workers.append(self._connect_worker)
+        if self._controlnet_worker is not None and self._controlnet_worker.isRunning():
+            workers.append(self._controlnet_worker)
         if hasattr(self, "_character_panel"):
             for w in self._character_panel._workers:
                 if w.isRunning():
@@ -309,5 +368,8 @@ class MainWindow(QMainWindow):
             w.finished.connect(loop.quit)
         QTimer.singleShot(3000, loop.quit)
         loop.exec()
+        for w in workers:
+            if w.isRunning():
+                w.wait(1000)
         log.debug("[MainWindow.closeEvent] wait done, accepting close")
         event.accept()

@@ -8,6 +8,7 @@ from PIL import Image
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtGui import QImage
 from PyQt6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
@@ -28,6 +29,8 @@ from PyQt6.QtWidgets import (
 )
 
 from pixel_studio.gui.error_handler import show_error, show_warning
+from pixel_studio.gui.image_utils import pil_to_qimage
+from pixel_studio.gui.lora_selector import LoraSelector
 from pixel_studio.gui.preview_widget import PreviewWidget
 
 log = logging.getLogger(__name__)
@@ -95,20 +98,42 @@ class GenerateWorker(QThread):
 
 
 class SnapWorker(QThread):
-    """Run pixel_snap_image in a background thread so the GUI stays responsive."""
+    """Pixelize/snap an image in a background thread so the GUI stays responsive.
+
+    ``method`` selects the routine:
+    - ``"pixelize"`` (default): smart alpha-aware pixelize — background
+      cleanup, scale detection, palette from opaque cells, binary alpha.
+    - ``"pitch"``: classic pitch-based pixel snap (``pixel_snap_image``).
+    """
     finished = pyqtSignal(object)
     error = pyqtSignal(str)
 
-    def __init__(self, image, k_colors: int = 32):
+    def __init__(self, image, k_colors: int = 32, method: str = "pixelize"):
         super().__init__()
         self._image = image
         self._k_colors = k_colors
+        self._method = "pitch" if method == "pitch" else "pixelize"
 
     def run(self):
-        log.debug("[SnapWorker.run] START  thread=%s  k_colors=%d", threading.current_thread().name, self._k_colors)
+        log.debug("[SnapWorker.run] START  thread=%s  k_colors=%d  method=%s",
+                  threading.current_thread().name, self._k_colors, self._method)
         try:
-            from pixel_studio.pipeline.pixel_snap import pixel_snap_image
-            result = pixel_snap_image(self._image, k_colors=self._k_colors)
+            if self._method == "pitch":
+                from pixel_studio.pipeline.pixel_snap import pixel_snap_image
+                result = pixel_snap_image(self._image, k_colors=self._k_colors)
+            else:
+                from pixel_studio.pipeline.image_pixelize import (
+                    has_hard_grid,
+                    pixelize_image,
+                    remove_background,
+                )
+                cleaned = remove_background(self._image)
+                already_pixel_art = has_hard_grid(cleaned.convert("RGB"))
+                native, _scale = pixelize_image(
+                    cleaned, colors=self._k_colors,
+                    dither=not already_pixel_art,
+                )
+                result = native.resize(self._image.size, Image.NEAREST)
             log.debug("[SnapWorker.run] DONE  result type=%s", type(result).__name__)
             self.finished.emit(result)
         except Exception as e:
@@ -119,6 +144,7 @@ class SnapWorker(QThread):
 
 class CharacterPanel(QWidget):
     character_generated = pyqtSignal(object)
+    preview_ready = pyqtSignal(object)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -127,9 +153,14 @@ class CharacterPanel(QWidget):
         self._controlnet_available: bool = False
         self._output_dir = Path("output/characters")
         self._anchor_image = None
+        self._snap_method: str = "pixelize"
         self._workers: list[GenerateWorker] = []
 
-        layout = QVBoxLayout(self)
+        root_layout = QHBoxLayout(self)
+        layout = QVBoxLayout()
+        root_layout.addLayout(layout, 1)
+        preview_column = QVBoxLayout()
+        root_layout.addLayout(preview_column)
 
         desc_group = QGroupBox("Character Description")
         desc_layout = QVBoxLayout()
@@ -139,8 +170,25 @@ class CharacterPanel(QWidget):
             "Example: A knight in shining silver armor with a blue cape, "
             "brown boots, and a round shield. Short brown hair, determined expression."
         )
-        self._desc_input.setMaximumHeight(120)
+        self._desc_input.setMaximumHeight(90)
         desc_layout.addWidget(self._desc_input)
+
+        held_row = QHBoxLayout()
+        self._held_item_check = QCheckBox("Held item / weapon:")
+        self._held_item_check.setChecked(False)
+        self._held_item_check.setToolTip(
+            "Unchecked: empty hands — held weapons/props are forbidden and weapon "
+            "mentions in the description are ignored.\n"
+            "Checked: allow the item below and include it in the anchor prompt."
+        )
+        self._held_item_check.toggled.connect(self._on_held_item_toggled)
+        held_row.addWidget(self._held_item_check)
+        self._held_item_edit = QLineEdit()
+        self._held_item_edit.setPlaceholderText("e.g. m16 rifle")
+        self._held_item_edit.setEnabled(False)
+        held_row.addWidget(self._held_item_edit)
+        desc_layout.addLayout(held_row)
+
         desc_group.setLayout(desc_layout)
         layout.addWidget(desc_group)
 
@@ -151,10 +199,11 @@ class CharacterPanel(QWidget):
         self._checkpoint_combo.setMinimumWidth(250)
         models_layout.addRow("Checkpoint:", self._checkpoint_combo)
 
-        self._loras_list = QListWidget()
-        self._loras_list.setSelectionMode(QListWidget.SelectionMode.MultiSelection)
-        self._loras_list.setMaximumHeight(80)
-        models_layout.addRow("LoRAs:", self._loras_list)
+        self._lora_selector = LoraSelector()
+        self._loras_list = self._lora_selector.list_widget  # backwards-compatible alias
+        lora_label = QLabel("LoRAs:")
+        lora_label.setToolTip("Ctrl/Shift-click the list to select multiple LoRAs (applied at weight 1.0).")
+        models_layout.addRow(lora_label, self._lora_selector)
 
         self._refresh_btn = QPushButton("Refresh Models")
         self._refresh_btn.clicked.connect(self._on_refresh_models)
@@ -166,10 +215,11 @@ class CharacterPanel(QWidget):
         params_group = QGroupBox("Parameters")
         params_grid = QGridLayout()
 
-        # Row 0: Seed | Steps | CFG
+        # Row 0: Seed | Steps
         self._seed_spin = QSpinBox()
         self._seed_spin.setRange(-1, 999999999)
         self._seed_spin.setValue(-1)
+        self._seed_spin.setMaximumWidth(110)
         self._seed_spin.setSpecialValueText("Random")
         self._seed_spin.setToolTip("RNG seed. -1 = random each generation.")
         params_grid.addWidget(QLabel("Seed:"), 0, 0)
@@ -177,7 +227,8 @@ class CharacterPanel(QWidget):
 
         self._steps_spin = QSpinBox()
         self._steps_spin.setRange(1, 150)
-        self._steps_spin.setValue(30)
+        self._steps_spin.setValue(25)
+        self._steps_spin.setMaximumWidth(80)
         self._steps_spin.setToolTip("Sampling steps. Higher = slower but more refined.")
         params_grid.addWidget(QLabel("Steps:"), 0, 2)
         params_grid.addWidget(self._steps_spin, 0, 3)
@@ -185,87 +236,106 @@ class CharacterPanel(QWidget):
         self._cfg_spin = QSpinBox()
         self._cfg_spin.setRange(1, 30)
         self._cfg_spin.setValue(7)
+        self._cfg_spin.setMaximumWidth(80)
         self._cfg_spin.setToolTip("CFG scale. Higher = closer to prompt.")
         params_grid.addWidget(QLabel("CFG:"), 0, 4)
         params_grid.addWidget(self._cfg_spin, 0, 5)
 
-        # Row 1: Sampler | Clip Skip | Colors
+        # Row 1: Sampler | Clip | Colors
         self._sampler_combo = QComboBox()
         self._sampler_combo.addItems(["euler", "dpmpp_2m", "ddim", "dpmpp_sde", "uni_pc"])
-        self._sampler_combo.setToolTip("Sampler algorithm.")
+        self._sampler_combo.setCurrentText("dpmpp_2m")
+        self._sampler_combo.setMaximumWidth(110)
+        self._sampler_combo.setToolTip("Sampler algorithm (Inzaniak workflow uses dpmpp_2m + karras).")
         params_grid.addWidget(QLabel("Sampler:"), 1, 0)
         params_grid.addWidget(self._sampler_combo, 1, 1)
 
         self._clip_skip_spin = QSpinBox()
         self._clip_skip_spin.setRange(1, 5)
         self._clip_skip_spin.setValue(1)
+        self._clip_skip_spin.setMaximumWidth(80)
         self._clip_skip_spin.setToolTip("Skip last N CLIP layers. Higher = more abstract.")
-        params_grid.addWidget(QLabel("Clip Skip:"), 1, 2)
+        params_grid.addWidget(QLabel("Clip:"), 1, 2)
         params_grid.addWidget(self._clip_skip_spin, 1, 3)
 
         self._colors_spin = QSpinBox()
         self._colors_spin.setRange(2, 256)
-        self._colors_spin.setValue(32)
-        self._colors_spin.setToolTip("Target palette size for pixel snap quantization.")
+        self._colors_spin.setValue(16)
+        self._colors_spin.setMaximumWidth(80)
+        self._colors_spin.setToolTip(
+            "Target palette size for pixel snap quantization (Inzaniak uses 16)."
+        )
         params_grid.addWidget(QLabel("Colors:"), 1, 4)
         params_grid.addWidget(self._colors_spin, 1, 5)
 
         # Row 2: Denoise | Width | Height
         self._denoise_spin = QDoubleSpinBox()
         self._denoise_spin.setRange(0.10, 1.00)
-        self._denoise_spin.setValue(0.45)
+        self._denoise_spin.setValue(0.80)
         self._denoise_spin.setSingleStep(0.05)
         self._denoise_spin.setDecimals(2)
-        self._denoise_spin.setToolTip("Denoise strength for img2img (directions). Lower = closer to anchor.")
+        self._denoise_spin.setMaximumWidth(80)
+        self._denoise_spin.setToolTip(
+            "Back-view redraw strength for directions. Side profiles automatically use "
+            "a higher strength (0.95) so the pose really turns."
+        )
         params_grid.addWidget(QLabel("Denoise:"), 2, 0)
         params_grid.addWidget(self._denoise_spin, 2, 1)
 
         self._width_spin = QSpinBox()
         self._width_spin.setRange(64, 2048)
-        self._width_spin.setValue(1024)
+        self._width_spin.setValue(384)
         self._width_spin.setSingleStep(64)
-        self._width_spin.setToolTip("Output width in pixels.")
+        self._width_spin.setMaximumWidth(80)
+        self._width_spin.setToolTip(
+            "First-pass width in pixels. Inzaniak workflow uses 384x768 portrait "
+            "for a full-body standing character (upscaled 2.5x in the detail pass)."
+        )
         params_grid.addWidget(QLabel("Width:"), 2, 2)
         params_grid.addWidget(self._width_spin, 2, 3)
 
         self._height_spin = QSpinBox()
         self._height_spin.setRange(64, 2048)
-        self._height_spin.setValue(1024)
+        self._height_spin.setValue(768)
         self._height_spin.setSingleStep(64)
-        self._height_spin.setToolTip("Output height in pixels.")
+        self._height_spin.setMaximumWidth(80)
+        self._height_spin.setToolTip(
+            "First-pass height in pixels. Inzaniak workflow uses 384x768 portrait "
+            "for a full-body standing character (upscaled 2.5x in the detail pass)."
+        )
         params_grid.addWidget(QLabel("Height:"), 2, 4)
         params_grid.addWidget(self._height_spin, 2, 5)
 
         params_group.setLayout(params_grid)
         layout.addWidget(params_group)
 
-        btn_layout = QHBoxLayout()
+        btn_layout = QGridLayout()
         self._upload_btn = QPushButton("Upload Image")
         self._upload_btn.clicked.connect(self._on_upload_image)
-        btn_layout.addWidget(self._upload_btn)
+        btn_layout.addWidget(self._upload_btn, 0, 0)
 
         self._generate_btn = QPushButton("Generate Anchor")
         self._generate_btn.clicked.connect(self._on_generate)
-        btn_layout.addWidget(self._generate_btn)
+        btn_layout.addWidget(self._generate_btn, 0, 1)
 
-        self._snap_btn = QPushButton("Pixel Snap")
+        self._snap_btn = QPushButton("Pixelize Anchor")
         self._snap_btn.clicked.connect(self._on_snap)
         self._snap_btn.setEnabled(False)
-        btn_layout.addWidget(self._snap_btn)
+        btn_layout.addWidget(self._snap_btn, 1, 0)
 
         self._generate_dirs_btn = QPushButton("Generate Directions")
         self._generate_dirs_btn.clicked.connect(self._on_generate_directions)
         self._generate_dirs_btn.setEnabled(False)
-        btn_layout.addWidget(self._generate_dirs_btn)
+        btn_layout.addWidget(self._generate_dirs_btn, 1, 1)
 
         layout.addLayout(btn_layout)
 
         preview_group = QGroupBox("Anchor Previews")
         preview_layout = QHBoxLayout()
         self._raw_preview = PreviewWidget()
-        self._raw_preview.setMinimumHeight(200)
+        self._raw_preview.setMinimumSize(150, 240)
         self._snapped_preview = PreviewWidget()
-        self._snapped_preview.setMinimumHeight(200)
+        self._snapped_preview.setMinimumSize(150, 240)
 
         raw_col = QVBoxLayout()
         raw_col.addWidget(QLabel("Raw"))
@@ -278,7 +348,7 @@ class CharacterPanel(QWidget):
         preview_layout.addLayout(raw_col)
         preview_layout.addLayout(snapped_col)
         preview_group.setLayout(preview_layout)
-        layout.addWidget(preview_group)
+        preview_column.addWidget(preview_group)
 
         dirs_group = QGroupBox("Directions (South is the Snapped Anchor)")
         dirs_layout = QHBoxLayout()
@@ -287,15 +357,17 @@ class CharacterPanel(QWidget):
             col = QVBoxLayout()
             col.addWidget(QLabel(direction.capitalize()))
             pw = PreviewWidget()
-            pw.setMinimumHeight(150)
+            pw.setMinimumSize(70, 130)
             col.addWidget(pw)
             dirs_layout.addLayout(col)
             self._dir_previews[direction] = pw
         dirs_group.setLayout(dirs_layout)
-        layout.addWidget(dirs_group)
+        preview_column.addWidget(dirs_group)
+        preview_column.addStretch()
 
         self._status_label = QLabel("")
         layout.addWidget(self._status_label)
+        layout.addStretch()
 
     def set_backend(self, backend_type: str, backend_url: str) -> None:
         self._backend_type = backend_type
@@ -303,6 +375,22 @@ class CharacterPanel(QWidget):
 
     def set_controlnet_available(self, available: bool) -> None:
         self._controlnet_available = available
+
+    def _on_held_item_toggled(self, checked: bool) -> None:
+        self._held_item_edit.setEnabled(checked)
+        if checked:
+            self._held_item_edit.setFocus()
+
+    def _held_item_value(self) -> str | None:
+        if not self._held_item_check.isChecked():
+            return None
+        item = self._held_item_edit.text().strip()
+        return item or None
+
+    def set_snap_method(self, method: str) -> None:
+        self._snap_method = "pitch" if method == "pitch" else "pixelize"
+        label = "Classic Pitch Snap" if self._snap_method == "pitch" else "Smart Pixelize"
+        self._snap_btn.setToolTip(f"Pixelize anchor using {label}")
 
     def _on_upload_image(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -319,12 +407,19 @@ class CharacterPanel(QWidget):
         output_path.parent.mkdir(parents=True, exist_ok=True)
         image.save(output_path)
 
-        qimg = QImage(image.tobytes("raw", "RGBA"), image.width, image.height, QImage.Format.Format_RGBA8888)
+        qimg = pil_to_qimage(image)
         self._raw_preview.set_image(qimg)
+
+        if hasattr(self, "_snapped_image"):
+            del self._snapped_image
+        self._snapped_preview.clear()
+        for pw in self._dir_previews.values():
+            pw.clear()
 
         self._snap_btn.setEnabled(True)
         self._generate_dirs_btn.setEnabled(False)
         self._status_label.setText(f"Loaded image: {path}")
+        self.preview_ready.emit(self._raw_preview)
 
     def _track_worker(self, worker: GenerateWorker) -> None:
         log.debug("[CharacterPanel._track_worker] tracking QThread id=%s  (total=%d)",
@@ -336,6 +431,14 @@ class CharacterPanel(QWidget):
     def _cleanup_worker(self, worker: GenerateWorker) -> None:
         log.debug("[CharacterPanel._cleanup_worker] cleaning QThread id=%s  (total before=%d)",
                   id(worker), len(self._workers))
+        # The worker emits its custom finished/error signal from inside run()
+        # before the thread returns — wait for the QThread to stop before
+        # dropping the last reference (avoids "QThread destroyed while running").
+        try:
+            if worker.isRunning():
+                worker.wait(2000)
+        except RuntimeError:
+            pass
         try:
             self._workers.remove(worker)
         except ValueError:
@@ -369,9 +472,7 @@ class CharacterPanel(QWidget):
         for cp in checkpoints:
             self._checkpoint_combo.addItem(cp.name, cp.name)
 
-        self._loras_list.clear()
-        for lora in loras:
-            self._loras_list.addItem(lora.name)
+        self._lora_selector.set_loras([lora.name for lora in loras])
 
         self._refresh_btn.setEnabled(True)
         self._status_label.setText(f"Loaded {len(checkpoints)} checkpoints, {len(loras)} LoRAs")
@@ -399,7 +500,7 @@ class CharacterPanel(QWidget):
         from pixel_studio.pipeline.character_gen import generate_anchor
 
         checkpoint = self._checkpoint_combo.currentData()
-        selected_loras = [(item.text(), 0.8) for item in self._loras_list.selectedItems()]
+        selected_loras = self._lora_selector.selected_loras()
 
         worker = GenerateWorker(
             self._backend_type, self._backend_url,
@@ -413,6 +514,7 @@ class CharacterPanel(QWidget):
             clip_skip=self._clip_skip_spin.value(),
             width=self._width_spin.value(),
             height=self._height_spin.value(),
+            held_item=self._held_item_value(),
         )
         worker.finished.connect(self._on_anchor_generated)
         worker.error.connect(self._on_error)
@@ -426,8 +528,17 @@ class CharacterPanel(QWidget):
         self._generate_dirs_btn.setEnabled(False)
         self._status_label.setText("Anchor generated")
 
-        qimg = QImage(image.tobytes("raw", "RGBA"), image.width, image.height, QImage.Format.Format_RGBA8888)
+        qimg = pil_to_qimage(image)
         self._raw_preview.set_image(qimg)
+
+        # A new raw anchor invalidates any previous pixelized/direction previews.
+        if hasattr(self, "_snapped_image"):
+            del self._snapped_image
+        self._snapped_preview.clear()
+        for pw in self._dir_previews.values():
+            pw.clear()
+
+        self.preview_ready.emit(self._raw_preview)
 
     def _on_snap(self) -> None:
         if self._anchor_image is None:
@@ -436,9 +547,12 @@ class CharacterPanel(QWidget):
 
         self._snap_btn.setEnabled(False)
         self._generate_dirs_btn.setEnabled(False)
-        self._status_label.setText("Pixel snapping... (this may take a moment)")
+        self._status_label.setText("Pixelizing... (this may take a moment)")
 
-        worker = SnapWorker(self._anchor_image, k_colors=self._colors_spin.value())
+        worker = SnapWorker(
+            self._anchor_image, k_colors=self._colors_spin.value(),
+            method=self._snap_method,
+        )
         worker.finished.connect(self._on_snap_done)
         worker.error.connect(self._on_snap_error)
         self._track_worker(worker)
@@ -460,7 +574,7 @@ class CharacterPanel(QWidget):
         from pixel_studio.pipeline.direction_gen import generate_directions
 
         checkpoint = self._checkpoint_combo.currentData()
-        selected_loras = [(item.text(), 0.8) for item in self._loras_list.selectedItems()]
+        selected_loras = self._lora_selector.selected_loras()
 
         worker = GenerateWorker(
             self._backend_type, self._backend_url,
@@ -474,6 +588,8 @@ class CharacterPanel(QWidget):
             sampler=self._sampler_combo.currentText(),
             clip_skip=self._clip_skip_spin.value(),
             controlnet_available=self._controlnet_available,
+            description=self._desc_input.toPlainText().strip(),
+            held_item=self._held_item_value(),
         )
         worker.finished.connect(self._on_directions_generated)
         worker.error.connect(self._on_error)
@@ -486,8 +602,7 @@ class CharacterPanel(QWidget):
 
         for direction, img in directions.items():
             if direction in self._dir_previews:
-                qimg = QImage(img.tobytes("raw", "RGBA"), img.width, img.height,
-                              QImage.Format.Format_RGBA8888)
+                qimg = pil_to_qimage(img)
                 self._dir_previews[direction].set_image(qimg)
 
         self.character_generated.emit(self._snapped_image)
@@ -520,13 +635,14 @@ class CharacterPanel(QWidget):
         snapped.save(output_path)
         log.debug("[CharacterPanel._on_snap_done] saved snapped anchor to %s", output_path)
 
-        self._status_label.setText(f"Pixel snapped — saved to {output_path}")
+        self._status_label.setText(f"Pixelized - saved to {output_path}")
 
-        qimg = QImage(snapped.tobytes("raw", "RGBA"), snapped.width, snapped.height, QImage.Format.Format_RGBA8888)
+        qimg = pil_to_qimage(snapped)
         self._snapped_preview.set_image(qimg)
 
         if "south" in self._dir_previews:
             self._dir_previews["south"].set_image(qimg)
+        self.preview_ready.emit(self._snapped_preview)
 
     def _on_snap_error(self, msg: str) -> None:
         log.debug("[CharacterPanel._on_snap_error] msg=%s", msg)

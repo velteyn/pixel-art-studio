@@ -14,7 +14,7 @@ class PreviewWidget(QWidget):
         super().__init__(parent)
         self._label = QLabel("No image")
         self._label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._label.setMinimumSize(256, 256)
+        self._label.setMinimumSize(64, 64)
         self._label.setStyleSheet(
             f"background: {BG_MID}; border: 1px solid {BORDER_LIGHT}; color: {TEXT_DIM};"
         )

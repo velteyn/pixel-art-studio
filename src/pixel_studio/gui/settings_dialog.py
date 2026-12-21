@@ -148,14 +148,32 @@ class SettingsDialog(QDialog):
         self._worker.start()
         log.debug("[SettingsDialog._on_test_connection] worker started")
 
+    def _wait_for_worker(self) -> None:
+        worker = self._worker
+        if worker is not None:
+            try:
+                if worker.isRunning():
+                    worker.wait(5000)
+            except RuntimeError:
+                pass
+        self._worker = None
+
     def _on_test_finished(self, ok: bool, message: str) -> None:
         log.debug("[SettingsDialog._on_test_finished] ok=%s message=%s  worker=%s",
                   ok, message, id(self._worker) if self._worker else "None")
         self._status_label.setText(message)
         self._connected = ok
         self._test_btn.setEnabled(True)
-        self._worker = None
+        # Custom finished signal fires inside run() before the thread returns;
+        # wait for the QThread to stop before dropping the reference.
+        self._wait_for_worker()
         log.debug("[SettingsDialog._on_test_finished] DONE")
+
+    def done(self, result: int) -> None:
+        # Closing the dialog while Test Connection is still running must not
+        # destroy a live QThread.
+        self._wait_for_worker()
+        super().done(result)
 
     def _on_ok(self) -> None:
         url = self._url_input.text().strip()
