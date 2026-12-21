@@ -75,16 +75,19 @@ class PixelizeWorker(QThread):
         flag: bool = False,
         target_size: tuple[int, int] | None = None,
         upscale: int = 1,
+        majority: bool = False,
     ):
         super().__init__()
         self._image_path = image_path
         self._scale = scale  # <= 0 means auto-detect
-        self._colors = colors
+        self._colors = colors  # <= 0 means auto palette estimate
         self._clean_background = clean_background
         self._dither = dither
         self._flag = flag
         self._target_size = target_size
         self._upscale = upscale
+        self._majority = majority
+        self._resolved_colors: int | None = None
 
     def run(self):
         log.debug("[PixelizeWorker.run] START  thread=%s", threading.current_thread().name)
@@ -94,7 +97,8 @@ class PixelizeWorker(QThread):
                 DEFAULT_FLAG_THRESHOLD,
                 clean_background,
                 convert_to_pixel_art,
-                detect_pixel_scale,
+                estimate_palette_size,
+                pixelize_image,
                 remove_background,
             )
 
@@ -102,29 +106,44 @@ class PixelizeWorker(QThread):
             if self._clean_background:
                 image = remove_background(image)
             flag_threshold = DEFAULT_FLAG_THRESHOLD if self._flag else None
+            colors = self._colors
+            if colors <= 0:
+                colors = estimate_palette_size(image, max_colors=32)
+            self._resolved_colors = colors
+            downscale_mode = "majority" if self._majority else "average"
 
             if self._target_size is not None:
                 native = convert_to_pixel_art(
                     image,
-                    colors=self._colors,
+                    colors=colors,
                     target_size=self._target_size,
                     dither=self._dither,
                     flag_threshold=flag_threshold,
                     upscale=self._upscale,
+                    downscale_mode=downscale_mode,
                 )
                 native_w = self._target_size[0]
                 scale = max(1, int(round(image.width / max(1, native_w))))
-            else:
-                scale = self._scale
-                if scale <= 0:
-                    scale, _rows = detect_pixel_scale(image, colors=self._colors)
-                native = convert_to_pixel_art(
+            elif self._scale <= 0:
+                native, scale = pixelize_image(
                     image,
-                    scale,
-                    colors=self._colors,
+                    colors=colors,
+                    scale=None,
                     dither=self._dither,
                     flag_threshold=flag_threshold,
                     upscale=self._upscale,
+                    downscale_mode=downscale_mode,
+                )
+            else:
+                scale = self._scale
+                native = convert_to_pixel_art(
+                    image,
+                    scale,
+                    colors=colors,
+                    dither=self._dither,
+                    flag_threshold=flag_threshold,
+                    upscale=self._upscale,
+                    downscale_mode=downscale_mode,
                 )
             if self._clean_background:
                 native = clean_background(native)
@@ -175,8 +194,13 @@ class PixelizeDialog(QDialog):
 
         settings_row1.addWidget(QLabel("Colors:"))
         self._colors_spin = QSpinBox()
-        self._colors_spin.setRange(2, 256)
+        self._colors_spin.setRange(0, 256)
         self._colors_spin.setValue(32)
+        self._colors_spin.setSpecialValueText("Auto")
+        self._colors_spin.setToolTip(
+            "Palette size (2-256). Set to 0 = Auto: estimate palette size "
+            "(max 32) from the image."
+        )
         settings_row1.addWidget(self._colors_spin)
 
         self._clean_bg_check = QCheckBox("Clean background")
@@ -232,6 +256,14 @@ class PixelizeDialog(QDialog):
         self._flag_check.setToolTip("Paint pixels with high palette error in fuchsia so you can fix them manually in Pixelorama.")
         self._flag_check.setStyleSheet("font-weight: bold;")
         settings_row3.addWidget(self._flag_check)
+
+        self._majority_check = QCheckBox("Majority downscale (hard pixel art)")
+        self._majority_check.setChecked(False)
+        self._majority_check.setToolTip(
+            "Use per-cell majority color instead of averaging — preserves crisp "
+            "original colors on genuine/resized/JPEG pixel art."
+        )
+        settings_row3.addWidget(self._majority_check)
         settings_row3.addStretch()
         settings_layout.addLayout(settings_row3)
 
@@ -290,6 +322,10 @@ class PixelizeDialog(QDialog):
                 return None
         return None
 
+    def _detect_colors(self) -> int:
+        value = self._colors_spin.value()
+        return value if value >= 2 else 32
+
     def _populate_resolution_combo(self) -> None:
         current = self._resolution_combo.currentData()
         self._resolution_combo.blockSignals(True)
@@ -305,7 +341,7 @@ class PixelizeDialog(QDialog):
                     from pixel_studio.pipeline.image_pixelize import detect_pixel_scale
                     _s, rows = detect_pixel_scale(
                         src_img,
-                        colors=self._colors_spin.value(),
+                        colors=self._detect_colors(),
                         min_scale=2,
                         max_scale=16,
                     )
@@ -447,7 +483,7 @@ class PixelizeDialog(QDialog):
         self._convert_btn.setEnabled(False)
         self._status_label.setText("Detecting scale...")
 
-        self._detect_worker = DetectScaleWorker(path, self._colors_spin.value())
+        self._detect_worker = DetectScaleWorker(path, self._detect_colors())
         self._detect_worker.finished.connect(self._on_detect_done)
         self._detect_worker.error.connect(self._on_detect_error)
         self._detect_worker.start()
@@ -525,12 +561,16 @@ class PixelizeDialog(QDialog):
             path, scale_arg, self._colors_spin.value(), self._clean_bg_check.isChecked(),
             dither=self._dither_check.isChecked(), flag=self._flag_check.isChecked(),
             target_size=target_size, upscale=self._upscale_spin.value(),
+            majority=self._majority_check.isChecked(),
         )
         self._pixelize_worker.finished.connect(self._on_convert_done)
         self._pixelize_worker.error.connect(self._on_convert_error)
         self._pixelize_worker.start()
 
     def _on_convert_done(self, result) -> None:
+        worker = self._pixelize_worker
+        used_colors = getattr(worker, "_resolved_colors", None)
+        auto_palette = self._colors_spin.value() <= 0
         self._wait_worker("_pixelize_worker")
         native_image, scale = result
         self._result_image = native_image
@@ -544,6 +584,8 @@ class PixelizeDialog(QDialog):
             status = f"Converted: {native_image.width}x{native_image.height} px{upscale_note}"
         else:
             status = f"Converted: scale {scale} -> {native_image.width}x{native_image.height} px{upscale_note}"
+        if auto_palette and used_colors is not None:
+            status += f" - auto palette: {used_colors} colors"
         if self._flag_check.isChecked():
             import numpy as np
             arr = np.asarray(native_image.convert("RGBA"))

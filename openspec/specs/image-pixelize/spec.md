@@ -133,3 +133,30 @@ The GUI SHALL expose the feature from the Tools menu ("Pixelize AI Image...") op
 #### Scenario: Detect Scale selects preset
 - **WHEN** "Detect Scale" completes with scale `s`
 - **THEN** the Resolution combo SHALL select the matching preset entry (or switch to Custom at `W//s`×`H//s` if no preset exists)
+
+### Requirement: Fast anisotropic pitch detection (Pixeldetector-inspired)
+The system SHALL provide `estimate_pixel_pitch(image)` (median spacing of edge-sum peaks independently on X and Y, adapted from Astropulse/pixeldetector, MIT) and `detect_pixel_pitch(image, colors, threshold)` which validates a candidate pitch (box downscale → palette quantize → nearest upscale correlation ≥ threshold) and requires `has_hard_grid(image)`. `pixelize_image` with auto scale SHALL try this fast anisotropic candidate first (handling stretched pixel art where X pitch ≠ Y pitch), and SHALL fall back to the plateau correlation sweep when the candidate is missing, irregular, or fails validation (e.g. blurred pseudo-pixel art).
+
+#### Scenario: Stretched pixel art auto-detected
+- **WHEN** a 16×16 pixel-art image is nearest-upscaled with 4px X pitch and 6px Y pitch
+- **THEN** `estimate_pixel_pitch` SHALL return `(4.0, 6.0)` and `pixelize_image` auto SHALL produce a 16×16 native image
+- **AND** `detect_pixel_pitch` SHALL return the native size `(16, 16)` and reconstruction correlation ≥ threshold
+
+#### Scenario: Blurred pseudo-pixel art falls back
+- **WHEN** the source is blurred/smooth with irregular edge peaks or no hard grid
+- **THEN** the fast pitch candidate SHALL be rejected and the plateau scale sweep SHALL be used unchanged
+
+### Requirement: Majority downscale for hard-grid pixel art
+`convert_to_pixel_art` SHALL accept `downscale_mode="average"` (default) or `"majority"`: majority mode uses a vectorized per-cell mode vote over a 256-color quantized image (preserving dominant original colors instead of averaging edge/JPEG noise) for integer `scale >= 2`; any other value SHALL raise `ValueError`. The Pixelize AI Image dialog SHALL expose a "Majority downscale (hard pixel art)" checkbox (default off).
+
+#### Scenario: Majority preserves dominant color
+- **WHEN** a 4×4 cell is mostly one color with a few noise pixels
+- **THEN** majority downscale SHALL output the dominant color unchanged
+
+### Requirement: Auto palette size (elbow/distortion estimate)
+The system SHALL provide `estimate_palette_size(image, max_colors=32)` returning an estimated palette size between 2 and `max_colors`: exact unique-color count when ≤ `max_colors`, otherwise the smallest k whose k-means/median-cut distortion on a deterministic subsample is ≤ 1% of the k=1 distortion (capped at `max_colors`). The Pixelize AI Image dialog Colors spinbox SHALL allow `0` (shown as "Auto") and resolve it in the worker; the status line SHALL report the resolved color count.
+
+#### Scenario: Auto colors on pixel art vs smooth image
+- **WHEN** Colors is 0/Auto on a 4-color pixel-art image
+- **THEN** the resolved palette size SHALL be 4
+- **AND** on a continuous-tone image it SHALL be within 2..32

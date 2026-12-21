@@ -358,6 +358,9 @@ class TestPixelizeDialog:
         d = PixelizeDialog()
         assert d is not None
         assert d._colors_spin.value() == 32
+        assert d._colors_spin.minimum() == 0
+        assert d._colors_spin.specialValueText() == "Auto"
+        assert d._majority_check.isChecked() is False
         assert d._resolution_combo.currentData() == -1
         assert d._dither_check.isChecked() is True
         assert d._flag_check.isChecked() is False
@@ -471,6 +474,24 @@ class TestPixelizeDialog:
 
         w = PixelizeWorker("dummy.png", 4, 32, False, upscale=8)
         assert w._upscale == 8
+
+    def test_convert_worker_accepts_majority_and_auto_colors(self) -> None:
+        from pixel_studio.gui.pixelize_dialog import PixelizeWorker
+
+        w = PixelizeWorker("dummy.png", 4, 0, False, majority=True)
+        assert w._colors == 0
+        assert w._majority is True
+        assert w._resolved_colors is None
+
+    def test_detect_colors_falls_back_to_32_for_auto(self) -> None:
+        from pixel_studio.gui.pixelize_dialog import PixelizeDialog
+
+        d = PixelizeDialog()
+        d._colors_spin.setValue(0)
+        assert d._detect_colors() == 32
+        d._colors_spin.setValue(16)
+        assert d._detect_colors() == 16
+        d.close()
 
 
 class TestLoraSelector:

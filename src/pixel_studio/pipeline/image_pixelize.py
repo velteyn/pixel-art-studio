@@ -17,6 +17,10 @@ Pipeline:
 4. :func:`clean_background` — optional background cleanup: only
    border-connected background areas are removed (no interior holes);
    skipped when the border is already transparent.
+
+Grid pitch detection and elbow palette-size estimation are adapted from
+Astropulse/pixeldetector (MIT License, Copyright (c) 2023 Astropulse):
+https://github.com/Astropulse/pixeldetector
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ import numpy as np
 from PIL import Image
 from scipy.ndimage import binary_dilation
 from scipy.ndimage import label as nd_label
+from scipy.signal import find_peaks
 
 logger = logging.getLogger(__name__)
 
@@ -152,6 +157,145 @@ def detect_pixel_scale(
     return int(best["scale"]), rows
 
 
+def _pitch_from_peaks(peaks: np.ndarray) -> float | None:
+    """Median spacing of edge-sum peaks, or None if the spacing is irregular."""
+    if len(peaks) < 3:
+        return None
+    spacings = np.diff(peaks).astype(np.float64)
+    median = float(np.median(spacings))
+    if not np.isfinite(median) or median <= 0:
+        return None
+    # Reject noisy pseudo-pixel art where peaks are scattered irregularly.
+    tolerance = max(1.0, median * 0.35)
+    regular = float(np.mean(np.abs(spacings - median) <= tolerance))
+    if regular < 0.6:
+        return None
+    return median
+
+
+def estimate_pixel_pitch(image: Image.Image) -> tuple[float, float] | None:
+    """Estimate source-pixel pitch independently on X and Y from edge peaks.
+
+    Adapted from Astropulse/pixeldetector's ``pixel_detect`` (MIT License).
+    Returns ``(pitch_x, pitch_y)`` in source pixels, or ``None`` when the image
+    has no regular hard grid (e.g. blurred AI pseudo-pixel art). Handles
+    anisotropic / stretched pixel art where X and Y pitches differ.
+    """
+    rgb = np.asarray(image.convert("RGB"), dtype=np.float32)
+    height, width = rgb.shape[:2]
+    if width < 8 or height < 8:
+        return None
+    hdiff = np.sqrt(((rgb[:, :-1, :] - rgb[:, 1:, :]) ** 2).sum(axis=2))
+    vdiff = np.sqrt(((rgb[:-1, :, :] - rgb[1:, :, :]) ** 2).sum(axis=2))
+    hsum = hdiff.sum(axis=0)
+    vsum = vdiff.sum(axis=1)
+    hpeaks, _ = find_peaks(hsum, distance=1, height=0.0)
+    vpeaks, _ = find_peaks(vsum, distance=1, height=0.0)
+    px = _pitch_from_peaks(hpeaks)
+    py = _pitch_from_peaks(vpeaks)
+    if px is None or py is None:
+        return None
+    return px, py
+
+
+def detect_pixel_pitch(
+    image: Image.Image,
+    colors: int = DEFAULT_COLORS,
+    threshold: float = DEFAULT_CORRELATION_THRESHOLD,
+    min_pitch: float = 1.0,
+    max_pitch: float = float(DEFAULT_MAX_SCALE),
+    min_size: int = 16,
+) -> dict[str, Any] | None:
+    """Fast anisotropic grid candidate validated by reconstruction correlation.
+
+    Uses :func:`estimate_pixel_pitch` to propose a grid, then checks that BOX
+    downscale → palette quantize → NEAREST upscale reconstructs the source at
+    least ``threshold``. Returns a dict with ``pitch_x``, ``pitch_y``,
+    ``size=(w,h)`` and ``correlation``, or ``None`` to fall back to the robust
+    correlation sweep (:func:`detect_pixel_scale`).
+    """
+    pitch = estimate_pixel_pitch(image)
+    if pitch is None:
+        return None
+    if not has_hard_grid(image):
+        return None
+    pitch_x, pitch_y = pitch
+    if not (min_pitch <= pitch_x <= max_pitch and min_pitch <= pitch_y <= max_pitch):
+        return None
+    width, height = image.size
+    dw = max(1, int(round(width / pitch_x)))
+    dh = max(1, int(round(height / pitch_y)))
+    if dw < min_size or dh < min_size:
+        return None
+
+    rgb = image.convert("RGB")
+    gray_orig = np.asarray(rgb.convert("L"), dtype=np.float32).ravel()
+    small = rgb.resize((dw, dh), Image.BOX)
+    up = _quantize_rgb(small, colors).resize((width, height), Image.NEAREST)
+    g = np.asarray(up.convert("L"), dtype=np.float32).ravel()
+    if gray_orig.std() > 0 and g.std() > 0:
+        corr = float(np.corrcoef(gray_orig, g)[0, 1])
+    else:
+        corr = 1.0
+    if corr < threshold:
+        return None
+    return {
+        "pitch_x": float(pitch_x),
+        "pitch_y": float(pitch_y),
+        "size": (dw, dh),
+        "correlation": corr,
+    }
+
+
+def estimate_palette_size(
+    image: Image.Image,
+    max_colors: int = 32,
+    min_colors: int = 2,
+    sample_limit: int = 16384,
+) -> int:
+    """Estimate a good palette size for the image.
+
+    Inspired by Astropulse/pixeldetector's ``determine_best_k`` (MIT License):
+    palette-art images with few unique colors get their exact color count;
+    otherwise the k-means distortion curve is evaluated on a deterministic
+    subsample and the smallest k reaching <=1% of k=1 distortion is returned
+    (capped at ``max_colors``).
+    """
+    max_colors = max(2, int(max_colors))
+    min_colors = max(2, min(int(min_colors), max_colors))
+    arr_u8 = np.asarray(image.convert("RGB"), dtype=np.uint8).reshape(-1, 3)
+    unique_count = len(np.unique(arr_u8, axis=0))
+    if unique_count <= max_colors:
+        return max(min_colors, unique_count)
+
+    arr = arr_u8.astype(np.float32)
+    if len(arr) > sample_limit:
+        step = max(1, len(arr) // sample_limit)
+        arr = arr[::step][:sample_limit]
+    if len(arr) == 0:
+        return min_colors
+    sample = Image.fromarray(arr.reshape(1, -1, 3).astype(np.uint8), "RGB")
+
+    distortions: list[float] = []
+    for k in range(1, max_colors + 1):
+        q = sample.quantize(
+            colors=k, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE
+        )
+        palette = np.asarray(q.getpalette()[: k * 3], dtype=np.float32).reshape(-1, 3)
+        idx = np.asarray(q, dtype=np.int32).reshape(-1)
+        assigned = palette[idx]
+        distortions.append(float(((arr - assigned) ** 2).sum()))
+    d = np.asarray(distortions, dtype=np.float64)
+    if d[0] <= 0:
+        return min_colors
+    rel = d / d[0]
+    candidates = np.nonzero(rel <= 0.01)[0]
+    if len(candidates) == 0:
+        return max_colors
+    best_k = int(candidates[0]) + 1
+    return max(min_colors, min(best_k, max_colors))
+
+
 def _cell_stats(
     image: Image.Image,
     scale: int,
@@ -219,6 +363,54 @@ def _cell_stats_target(
         [resize_f(rgb[:, :, c] * opaque_px) for c in range(3)], axis=-1
     )
     cell_colors = colors_sum / np.maximum(coverage, 1e-6)[..., None]
+    return cell_colors.astype(np.float32), opaque
+
+
+def _cell_stats_majority(
+    image: Image.Image,
+    scale: int,
+    alpha_threshold: float = DEFAULT_ALPHA_THRESHOLD,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Vectorized majority-color block downsample for hard pixel grids.
+
+    Replaces the per-tile Python k-means loop from Astropulse/pixeldetector
+    (MIT) with a globally quantized 256-color palette + per-cell mode vote.
+    Preserves dominant original colors instead of averaging edge/JPEG noise.
+    """
+    arr = np.asarray(image.convert("RGBA"))
+    height, width = arr.shape[:2]
+    s = max(1, int(scale))
+    dh, dw = max(1, height // s), max(1, width // s)
+    cropped = arr[: dh * s, : dw * s]
+    rgb = Image.fromarray(cropped[:, :, :3], "RGB")
+    quantized = rgb.quantize(
+        colors=256,
+        method=Image.Quantize.MEDIANCUT,
+        dither=Image.Dither.NONE,
+    )
+    idx = np.asarray(quantized, dtype=np.int32)
+    palette_raw = quantized.getpalette() or []
+    palette = np.asarray(palette_raw, dtype=np.float32).reshape(-1, 3)
+    if palette.shape[0] < 256:
+        palette = np.vstack(
+            [palette, np.zeros((256 - palette.shape[0], 3), dtype=np.float32)]
+        )
+
+    n = s * s
+    idx_blocks = idx.reshape(dh, s, dw, s).transpose(0, 2, 1, 3).reshape(dh, dw, n)
+    opaque_px = cropped[:, :, 3] >= 128
+    op_blocks = opaque_px.reshape(dh, s, dw, s).transpose(0, 2, 1, 3).reshape(dh, dw, n)
+    coverage = op_blocks.mean(axis=-1)
+    opaque = coverage >= alpha_threshold
+
+    sentinel = 256
+    vals = np.where(op_blocks, idx_blocks, sentinel).reshape(-1, n)
+    counts = np.zeros((vals.shape[0], 257), dtype=np.uint16)
+    rows = np.repeat(np.arange(vals.shape[0]), n)
+    np.add.at(counts, (rows, vals.ravel()), 1)
+    counts[:, sentinel] = 0
+    mode_idx = counts.argmax(axis=1)
+    cell_colors = palette[np.clip(mode_idx, 0, 255)].reshape(dh, dw, 3)
     return cell_colors.astype(np.float32), opaque
 
 
@@ -303,6 +495,7 @@ def convert_to_pixel_art(
     flag_threshold: float | None = None,
     flag_color: tuple[int, int, int] = DEFAULT_FLAG_COLOR,
     upscale: int = 1,
+    downscale_mode: str = "average",
 ) -> Image.Image:
     """Downsample the image to the pixel grid and quantize its palette.
 
@@ -323,6 +516,8 @@ def convert_to_pixel_art(
         raise ValueError(f"colors must be >= 2, got {colors}")
     if upscale < 1:
         raise ValueError(f"upscale must be >= 1, got {upscale}")
+    if downscale_mode not in ("average", "majority"):
+        raise ValueError(f"downscale_mode must be 'average' or 'majority', got {downscale_mode!r}")
 
     img = image.convert("RGBA")
     width, height = img.size
@@ -336,7 +531,10 @@ def convert_to_pixel_art(
         if scale < 1:
             raise ValueError(f"scale must be >= 1, got {scale}")
         dw, dh = max(1, width // scale), max(1, height // scale)
-        cell_colors, opaque = _cell_stats(img, scale, alpha_threshold=alpha_threshold)
+        if downscale_mode == "majority" and scale >= 2:
+            cell_colors, opaque = _cell_stats_majority(img, scale, alpha_threshold=alpha_threshold)
+        else:
+            cell_colors, opaque = _cell_stats(img, scale, alpha_threshold=alpha_threshold)
 
     result = np.zeros((dh, dw, 4), dtype=np.uint8)
     if not opaque.any():
@@ -380,6 +578,18 @@ def pixelize_image(
         effective = max(1, int(round(image.width / max(1, output.width))))
         return output, effective
     if scale is None:
+        # Fast path: edge-peak pitch (handles anisotropic/stretched grids);
+        # validated by reconstruction correlation, else fall back to the sweep.
+        fast = detect_pixel_pitch(
+            image, colors=colors, threshold=threshold,
+            max_pitch=float(max_scale),
+        )
+        if fast is not None:
+            native = convert_to_pixel_art(
+                image, colors=colors, target_size=fast["size"], **convert_kwargs
+            )
+            effective = max(1, int(round((fast["pitch_x"] + fast["pitch_y"]) / 2.0)))
+            return native, effective
         scale, _rows = detect_pixel_scale(
             image, colors=colors, min_scale=min_scale, max_scale=max_scale,
             threshold=threshold, plateau_tolerance=plateau_tolerance,

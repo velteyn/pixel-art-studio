@@ -377,6 +377,8 @@ G:\Projects\SDiffusion\pixel-art-studio\.venv\Scripts\python.exe -m pixel_studio
 | Directions | Side profile redraw (0.95) + mirror for E/W, back view (0.80), green-composited input | Low-denoise 3-call loop produced identical front views; transparency became black in VAEEncode |
 | Previews | Two-column Character Panel; `pil_to_qimage` copies pixels | QImage wrapping temporary bytes rendered blank on Windows; previews were below the fold |
 | Pixelize routine menu | Settings → Pixelize Routine (Smart default / Classic Pitch) | User choice of pipeline |
+| Fast anisotropic pitch | Edge-peak spacing per axis (Pixeldetector-inspired, MIT) validated by correlation; fallback plateau sweep | Handles stretched pixel art; faster on clean hard grids; robust fallback for blurred AI art |
+| Majority downscale + Auto palette | Optional per-cell mode vote (256-color quantized) and 0/Auto palette estimate (max 32) | Preserves dominant colors on resized/JPEG pixel art; fewer manual color tweaks |
 
 ---
 

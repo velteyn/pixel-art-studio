@@ -35,12 +35,12 @@ Both backends are driven purely through their REST APIs — the ComfyUI client b
 AI-generated "pixel art" is often blurred pseudo-pixel-art with no true grid. `image_pixelize.py` converts it to real pixel art:
 
 1. **Grid periodicity check** — detect whether a hard nearest-neighbor grid exists
-2. **Scale sweep** — for candidate scales (2–16): BOX downscale → palette quantize → NEAREST upscale → measure correlation with the source; pick the largest scale on the high-fidelity plateau (correlation within 0.005 of the best, ≥ 0.92) so harmonic multiples (e.g. 16× on an 8px grid) can't blur real pixels away; each resolution in the dropdown shows its fidelity %
-3. **Alpha-aware convert** — per-cell opaque coverage threshold (≥50%) gives binary alpha (0 or 255, no semi-transparent pixels); each cell color averages **opaque pixels only**; palette built from opaque cells only (no background/transparent pollution). Sizing is either an integer `scale` (atom size) or an exact `target_size=(width, height)` in pixels (BOX/area resampling for any resolution). Auto-detect is detail-preserving: it picks the largest scale with ≥ 92% reconstruction correlation (e.g. scale 2 → 746×320 on blurred AI art instead of scale 4)
+2. **Scale / pitch detection** — fast path first: edge-peak spacing measures X and Y pixel pitch independently (handles stretched/anisotropic pixel art); accepted only when the image has a hard grid and BOX downscale → quantize → NEAREST upscale reconstructs with correlation ≥ 92%. Otherwise falls back to the **scale sweep** (scales 2–16): BOX downscale → palette quantize → NEAREST upscale → correlation; pick the largest scale on the high-fidelity plateau (correlation within 0.005 of the best, ≥ 0.92) so harmonic multiples (e.g. 16× on an 8px grid) can't blur real pixels away; each resolution in the dropdown shows its fidelity %
+3. **Alpha-aware convert** — per-cell opaque coverage threshold (≥50%) gives binary alpha (0 or 255, no semi-transparent pixels); each cell color averages **opaque pixels only** (or uses per-cell **majority/mode** color with the "Majority downscale" option for genuine resized/JPEG pixel art); palette built from opaque cells only (no background/transparent pollution). Sizing is either an integer `scale` (atom size) or an exact `target_size=(width, height)` in pixels (BOX/area resampling for any resolution). Auto-detect is detail-preserving: it picks the largest scale with ≥ 92% reconstruction correlation (e.g. scale 2 → 746×320 on blurred AI art instead of scale 4)
 4. **Dither, flag & upscale** — optional ordered 4×4 Bayer dithering between the two nearest palette colors for in-between/shadow tones; optional fuchsia `#FF00FF` flagging of high-error pixels for manual fixes in Pixelorama; optional **Upscale ×N** (nearest-neighbor) turns each pixel into an N×N square block for a larger canvas (e.g. 156×156 at 4× → 624×624) without changing the art
 5. **Clean background** — `remove_background` strips uniform/chroma backgrounds on the *source* before quantization (so background colors don't steal palette slots); border-connected for neutral/ordinary backgrounds, plus enclosed pockets (strict tolerance) and bottom-band shadow mats (border-connected darkened background pixels in the bottom 25% only, so green clothes above are never flooded) for saturated backgrounds, plus hue-matched anti-aliased fringe pixels only for **bright saturated chroma keys** (max channel ≥ 200, chroma ≥ 80, e.g. lime `#00FF00`) so green-clad characters on dark green backgrounds are never eaten; skipped automatically when the border is already transparent
 
-Accessible from **Tools → Pixelize AI Image...**; the **Resolution** dropdown lists the ideal resolutions for the loaded image (integer atom scale → perfect square pixels) with fidelity %, plus **Auto-detect** and **Custom (W × H)** (with aspect-ratio lock and a warning when the custom size gives a non-integer scale, i.e. uneven blocks). Palette size configurable, dither, flag, upscale options, side-by-side preview and save.
+Accessible from **Tools → Pixelize AI Image...**; the **Resolution** dropdown lists the ideal resolutions for the loaded image (integer atom scale → perfect square pixels) with fidelity %, plus **Auto-detect** and **Custom (W × H)** (with aspect-ratio lock and a warning when the custom size gives a non-integer scale, i.e. uneven blocks). Palette size configurable — set **Colors to 0 / Auto** to estimate palette size from the image (max 32, using few-color exact count for pixel art and a distortion threshold for continuous-tone images). Optional **Majority downscale** for genuine resized/JPEG pixel art; dither, flag, upscale options, side-by-side preview and save.
 
 **Character Creator → Pixelize Anchor** and **Animation Studio → Pixelize All Frames** use this smart pixelize by default (background cleanup, scale detection, palette from opaque cells, binary alpha). The classic pitch-based `pixel_snap` is still available: **Settings → Pixelize Routine → Classic Pitch Snap** (or **Smart Pixelize (AI Image)**, the default).
 
@@ -263,7 +263,7 @@ pytest tests/ -v
 
 ### Test Coverage
 
-404 tests across 20 test files covering:
+416 tests across 20 test files covering:
 
 | Module | What's Tested |
 |--------|---------------|
@@ -335,7 +335,7 @@ pixel-art-studio/
 │       ├── pixelize_dialog.py   # Tools → Pixelize AI Image dialog
 │       ├── palette.py           # Dark theme colors + stylesheet
 │       └── error_handler.py     # Error/warning message boxes
-├── tests/                       # 404 tests
+├── tests/                       # 416 tests
 ├── install.bat                  # Windows installer
 ├── run.bat                      # Windows launcher
 ├── pyproject.toml               # Project metadata
@@ -392,6 +392,10 @@ Snapped Anchor + Pose Frames ──→ SD API (txt2img × N) ──→ Generated
 | ControlNet not working | Ensure `control_v11p_sd15_openpose.pth` and `control_v11f1p_sd15_depth.pth` are in `models/ControlNet/` |
 | Mixels still visible | Enable the sd-webui-pixelart extension or increase `k_colors` in pixel snap |
 
+## Credits
+
+- Grid pitch / majority-downscale / palette-size ideas adapted from [Astropulse/pixeldetector](https://github.com/Astropulse/pixeldetector) (MIT License) — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
 ## License
 
-GNU General Public License v3.0 — see [LICENSE](LICENSE) for details.
+GNU General Public License v3.0 - see [LICENSE](LICENSE) for details.

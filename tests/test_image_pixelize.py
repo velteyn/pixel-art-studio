@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from PIL import Image
+from PIL import Image, ImageFilter
 
 from pixel_studio.pipeline.image_pixelize import (
     _map_cells_to_palette,
     clean_background,
     convert_to_pixel_art,
+    detect_pixel_pitch,
     detect_pixel_scale,
     estimate_background_color,
+    estimate_palette_size,
+    estimate_pixel_pitch,
     grid_periodicity_scores,
     has_hard_grid,
     ideal_resolutions,
@@ -493,3 +496,68 @@ class TestRemoveBackground:
         out = np.asarray(convert_to_pixel_art(cleaned, scale=4, colors=4))
         opaque = out[out[:, :, 3] == 255][:, :3]
         assert not ((opaque[:, 1] > 200) & (opaque[:, 0] < 30) & (opaque[:, 2] < 30)).any()
+
+
+class TestPixelPitchAndMajority:
+    def test_estimate_pixel_pitch_uniform(self) -> None:
+        img = _upscaled_pixel_art(scale=4)
+        assert estimate_pixel_pitch(img) == (4.0, 4.0)
+
+    def test_estimate_pixel_pitch_anisotropic(self) -> None:
+        small = _small_pixel_art(size=16, colors=4)
+        stretched = small.resize((16 * 4, 16 * 6), Image.NEAREST)
+        assert estimate_pixel_pitch(stretched) == (4.0, 6.0)
+
+    def test_detect_pixel_pitch_anisotropic(self) -> None:
+        small = _small_pixel_art(size=16, colors=4)
+        stretched = small.resize((16 * 4, 16 * 6), Image.NEAREST)
+        grid = detect_pixel_pitch(stretched, colors=4)
+        assert grid is not None
+        assert grid["pitch_x"] == 4.0
+        assert grid["pitch_y"] == 6.0
+        assert grid["size"] == (16, 16)
+        assert grid["correlation"] >= 0.92
+
+    def test_blurred_pseudo_pixel_art_has_no_fast_grid(self) -> None:
+        img = _upscaled_pixel_art(scale=4).filter(ImageFilter.GaussianBlur(4))
+        assert estimate_pixel_pitch(img) is None
+        assert detect_pixel_pitch(img, colors=4, threshold=0.99) is None
+
+    def test_smooth_gradient_rejected_by_pitch_detector(self) -> None:
+        img = _smooth_gradient(96, 96)
+        assert detect_pixel_pitch(img, colors=16) is None
+
+    def test_pixelize_image_auto_handles_stretched_grid(self) -> None:
+        small = _small_pixel_art(size=16, colors=4)
+        stretched = small.resize((16 * 4, 16 * 6), Image.NEAREST)
+        native, scale = pixelize_image(stretched, colors=4)
+        assert native.size == (16, 16)
+        assert scale == 5  # average of 4px and 6px pitch
+
+    def test_majority_downscale_preserves_dominant_color(self) -> None:
+        img = Image.new("RGB", (16, 16), (200, 50, 50))
+        arr = np.array(img)
+        # Noise pixel in each 4x4 cell; averaging would darken, majority keeps base.
+        arr[0, 0] = [0, 0, 0]
+        arr[4, 4] = [255, 255, 255]
+        arr[8, 8] = [0, 255, 0]
+        arr[12, 12] = [0, 0, 255]
+        img = Image.fromarray(arr, "RGB")
+        out = convert_to_pixel_art(img, scale=4, colors=4, downscale_mode="majority")
+        assert out.size == (4, 4)
+        assert out.getpixel((0, 0))[:3] == (200, 50, 50)
+        assert out.getpixel((1, 1))[:3] == (200, 50, 50)
+        assert out.getpixel((3, 3))[:3] == (200, 50, 50)
+
+    def test_majority_downscale_invalid_mode_raises(self) -> None:
+        with pytest.raises(ValueError):
+            convert_to_pixel_art(_small_pixel_art(), scale=4, downscale_mode="nearest")
+
+    def test_estimate_palette_size_exact_for_few_colors(self) -> None:
+        img = _small_pixel_art(size=16, colors=4)
+        assert estimate_palette_size(img, max_colors=32) == 4
+
+    def test_estimate_palette_size_bounded_for_smooth_image(self) -> None:
+        img = _smooth_gradient(96, 96)
+        k = estimate_palette_size(img, max_colors=32)
+        assert 2 <= k <= 32
